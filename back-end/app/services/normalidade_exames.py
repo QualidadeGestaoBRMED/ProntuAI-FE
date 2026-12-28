@@ -37,6 +37,7 @@ da cópia de produção de 23/10/2026):
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import unicodedata
@@ -122,13 +123,26 @@ class Parametro:
     # Resultado descrito na linha do laudo, mostrado como está escrito (Romberg: "Negativo", "Negativo em
     # acompanhamento externo para HAS"; 15/12/2026). Lido por `_ler_linha`, não pela janela depois do nome.
     linha: bool = False
+    # Leitor próprio do parâmetro (`_LEITORES`), fora da janela depois do nome: Anti-HBs (número ou reagente) e fezes
+    # (o achado escrito no laudo); 21/12/2026.
+    leitor: str = ""
+    # Sem número lido, o resultado em texto que é normal (Anti-HBs "Reagente" = protegido).
+    normal_sem_numero: tuple[str, ...] = ()
+    # O resultado pode vir com sinal ("<0.02 ng/mL", "Superior a 1000,0"): lido logo depois do nome (21/12/2026).
+    sinal: bool = False
+    # Resultado sem normal e alterado (tipagem sanguínea): lido, é sempre normal (21/12/2026).
+    sempre_normal: bool = False
 
 
 # v35: unidade deformada pelo OCR ao lado do valor (auditoria de 02/12, ~430 valores não lidos): "MGID.", "MGIDL",
 # "MNG/DL", "MGDL", "M G/DL", "M9/DL", "MG/DI"; e "UL"/"UIL" sem a barra ("TGO RESULTADO 38 UL VALOR DE REFERENCIA").
 # "MG/DLINFERIOR" (unidade colada na palavra seguinte) vale; "MG DIA" (dose de remédio) não. "M/DL": o G sumiu.
 _MG_DL = r"M\s?[GN9]{0,2}\s?(?:/|I)\s?D(?:\s?[L1I]|(?![A-Z]))|M\s?[GN9]{1,2}D[L1](?![A-Z])"
-_U_L = r"U\s?I?\s?/\s?(?:L|1(?!\d)|I\b)|UI?L\b"
+# "43,6 UI/ML" (Laboratório C. Lima, TGP, 23/12/2026): a referência do mesmo laudo está em U/L.
+_U_L = r"U\s?I?\s?/\s?(?:L|1(?!\d)|I\b|ML\b)|UI?L\b"
+
+# Indicador biológico sem número que é normal: abaixo do que o método detecta.
+_NORMAL_SEM_NUMERO_IBE = ("Indetectável", "Não detectado", "Abaixo do limite", "Inferior a")
 
 PARAMETROS: dict[str, Parametro] = {p.chave: p for p in (
     Parametro("glicemia", "Glicose em jejum", "mg/dL",
@@ -179,7 +193,7 @@ PARAMETROS: dict[str, Parametro] = {p.chave: p for p in (
               (0, 20), (25, 90), unidade_rx=_U_L, plausivel=(1, 5000)),
     Parametro("hemoglobina", "Hemoglobina", "g/dL",
               ("HEMOGLOBINAS", "HEMOGLOBINA"),
-              (10, 15.5), (14, 19),
+              (10, 15.5), (14, 20),
               unidade_rx=r"G\s+G\s?/\s?D[L1I]|G\s?/\s?D[L1I]|G\s?%|G\s+DL\b|Q\s?/\s?DL|BL\s+DL\b", plausivel=(3, 25),
               exclui=("GLICADA", "GLICOSILADA", "CORPUSCULAR", "VARIANTE", "FETAL", "A1C"), exclui_antes=("CONCENTRACAO", "CONC.")),
     Parametro("leucocitos", "Leucócitos", "/mm³",
@@ -212,12 +226,14 @@ PARAMETROS: dict[str, Parametro] = {p.chave: p for p in (
     Parametro("tsh", "TSH", "µUI/mL",
               ("TSH ULTRA SENSIVEL", "TSH ULTRASSENSIVEL", "HORMONIO TIREOESTIMULANTE", "HORMONIO TIREO ESTIMULANTE",
                "TIREOTROFINA", "TSH"),
-              (0.1, 1.0), (2.5, 6.5), unidade_rx=r"[PMU]?\s?U\s?[IL1]\s?/\s?M?\s?[L1I]", plausivel=(0.005, 100)),
+              # "ULU/ML": o "µIU/mL" lido como "ulU/mL" (Lab. da Bahia, 21/12/2026).
+              (0.1, 1.0), (2.5, 6.5), unidade_rx=r"(?:MICRO\s?)?[PMU]?\s?U\s?[IL1]\s?U?\s?/\s?M?\s?[L1I]", plausivel=(0.005, 100),
+              sinal=True),
     # PSA total (15/12/2026, Checagem): não era lido. "PSA LIVRE" e a relação livre/total são outro resultado.
     Parametro("psa", "PSA total", "ng/mL",
               ("ANTIGENO PROSTATICO ESPECIFICO TOTAL", "ANTIGENO PROSTATICO ESPECIFICO", "PSA TOTAL", "PSA"),
               (0, 0.5), (2.0, 10.0), unidade_rx=r"N\s?G\s?/\s?M\s?[L1I]", plausivel=(0, 500),
-              exclui=("LIVRE", "RELACAO", "/")),
+              exclui=("LIVRE", "RELACAO", "/"), sinal=True),
     # Romberg (15/12/2026): o resultado como o laudo escreve, da linha do teste.
     Parametro("romberg", "Romberg", "", ("ROMBERG",), qualitativo=True, normal_texto="Negativo", linha=True),
     # Bilirrubina total: "BILIRRUBINA TOTAL E FRACOES" é o título do bloco; o valor vem na linha "Bilirrubina total".
@@ -226,10 +242,77 @@ PARAMETROS: dict[str, Parametro] = {p.chave: p for p in (
               (0, 0.5), (0.8, 1.6), unidade_rx=_MG_DL, plausivel=(0.05, 30), exclui=("E FRACOES", "E FRACAO")),
     Parametro("fosfatase_alcalina", "Fosfatase alcalina", "U/L",
               ("FOSFATASE ALCALINA",),
-              (20, 70), (90, 320), unidade_rx=_U_L, plausivel=(5, 3000)),
+              (20, 85), (90, 320), unidade_rx=_U_L, plausivel=(5, 3000)),
     Parametro("sangue_oculto", "Sangue oculto nas fezes", "",
               ("PESQUISA DE SANGUE OCULTO NAS FEZES", "SANGUE OCULTO NAS FEZES", "PESQUISA DE SANGUE OCULTO", "SANGUE OCULTO"),
               qualitativo=True, normal_texto="Negativo", alcance=12),
+    # --- 21/12/2026 (Checagem): sorologias de hepatite e exames de fezes, que não eram lidos. ---
+    Parametro("hbsag", "HBsAg", "",
+              ("HBSAG", "HBS AG", "ANTIGENO AUSTRALIA", "ANTIGENO DE SUPERFICIE DO VIRUS DA HEPATITE B",
+               "ANTIGENO DE SUPERFICIE DA HEPATITE B"),
+              qualitativo=True, normal_texto="Não reagente"),
+    # "HCV Hepatite "C", Anti" (Med Bretas). "HCV - RNA" da nota é a biologia molecular, outro exame.
+    Parametro("anti_hcv", "Anti-HCV", "",
+              ("ANTICORPOS ANTI-HCV", "ANTICORPOS ANTI HCV", "ANTI-HCV", "ANTI HCV", "HCV HEPATITE C",
+               "ANTICORPOS CONTRA O VIRUS DA HEPATITE C"),
+              qualitativo=True, normal_texto="Não reagente", exclui=("- RNA", "RNA")),
+    # Número em mUI/mL (= UI/L) com a proteção a partir de 10, ou só "Reagente" (protegido) / "Não reagente".
+    Parametro("anti_hbs", "Anti-HBs", "mUI/mL",
+              ("ANTICORPOS ANTI-HBS", "ANTICORPOS ANTI HBS", "ANTI-HBS", "ANTI HBS",
+               "ANTICORPO CONTRA ANTIGENO DE SUPERFICIE"),
+              leitor="anti_hbs", normal_sem_numero=("Reagente",), plausivel=(0, 100000)),
+    # Fezes: o resultado é o achado escrito ("Cistos de Endolimax nana", "Cultura negativa"); o "Negativo" que vem
+    # depois dele é a referência (Med Bretas, 21/12/2026).
+    Parametro("coprocultura", "Coprocultura", "", ("COPROCULTURA", "CULTURA DE FEZES", "CULTURA DAS FEZES"),
+              qualitativo=True, normal_texto="Negativo", leitor="fezes"),
+    Parametro("parasitologico", "Parasitológico de fezes", "",
+              ("PARASITOLOGICO DE FEZES", "PROTOPARASITOLOGICO DE FEZES", "EXAME PARASITOLOGICO", "PROTOPARASITOLOGICO",
+               "PARASITOLOGICO"),
+              qualitativo=True, normal_texto="Negativo", leitor="fezes"),
+    # Tipagem sanguínea (21/12/2026): o grupo ABO e o fator Rh do laudo do laboratório, lidos por `_ler_tipagem`. A ficha
+    # do ASO também os traz ("Tipagem Sanguínea / Blood Typing: A"), mas não vale como laudo.
+    Parametro("tipagem", "Tipagem sanguínea", "",
+              ("GRUPO SANGUINEO", "TIPO SANGUINEO", "TIPAGEM SANGUINEA", "FATOR RH"),
+              leitor="tipagem", sempre_normal=True),
+    # Ácido úrico (21/12/2026): número em mg/dL, como a creatinina. "Cristais de ácido úrico" da urina não tem unidade.
+    Parametro("acido_urico", "Ácido úrico", "mg/dL",
+              ("ACIDO URICO",),
+              (1.5, 4.5), (5, 9), unidade_rx=_MG_DL, plausivel=(0.5, 25), exclui=("NA URINA", "URINARIO", "URINARIA")),
+    # --- Indicadores biológicos da NR-7 (21/12/2026). Resultado e referência (o IBE/EE) com a unidade que o laboratório
+    # imprime: g, mg, µg por g de creatinina, por L, por dL, ou %. Lidos por `_ler_ibe`. ---
+    *(Parametro(chave, nome, "", nomes, leitor="ibe", normal_sem_numero=_NORMAL_SEM_NUMERO_IBE) for chave, nome, nomes in (
+        ("ibe_ttma", "Ácido trans,trans-mucônico",
+         ("ACIDO TRANS-TRANS MUCONICO", "ACIDO TRANS-TRANSMUCONICO", "ACIDO TRANS TRANS MUCONICO", "ACIDO TRANS TRANSMUCONICO",
+          "ACIDO TRANS,TRANS-MUCONICO", "ACIDO TRANS, TRANS-MUCONICO", "ACIDO TRANS,TRANS MUCONICO", "ACIDO TRANS-MUCONICO",
+          "ACIDO TRANSMUCONICO", "ACIDO TT-MUCONICO", "ACIDO T,T-MUCONICO", "ACIDO TRANS TRANS-MUCONICO")),
+        ("ibe_metil_hipurico", "Ácido metil-hipúrico",
+         ("ACIDO METIL HIPURICO", "ACIDO METILHIPURICO", "ACIDO METIL-HIPURICO", "ACIDOS METIL HIPURICOS",
+          "ACIDOS METILHIPURICOS", "ACIDOS METIL-HIPURICOS")),
+        ("ibe_hipurico", "Ácido hipúrico", ("ACIDO HIPURICO",)),
+        ("ibe_hexanodiona", "2,5-hexanodiona",
+         ("2,5 HEXANODIONA", "2.5 HEXANODIONA", "2,5-HEXANODIONA", "2.5-HEXANODIONA", "2-5 HEXANODIONA", "HEXANODIONA")),
+        ("ibe_mandelico", "Ácido mandélico", ("ACIDO MANDELICO",)),
+        ("ibe_fenilglioxilico", "Ácido fenilglioxílico",
+         ("ACIDO FENILGLIOXILICO", "ACIDO FENIL-GLIOXILICO", "ACIDO FENIL GLIOXILICO")),
+        ("ibe_etanol", "Etanol", ("ETANOL URINARIO", "ETANOL NA URINA", "ETANOL", "ALCOOL ETILICO", "DOSAGEM DE ALCOOL")),
+        ("ibe_orto_cresol", "Orto-cresol", ("ORTO-CRESOL", "ORTO CRESOL", "ORTOCRESOL", "O-CRESOL")),
+        ("ibe_tolueno", "Tolueno", ("TOLUENO URINARIO", "TOLUENO NA URINA", "TOLUENO")),
+        ("ibe_spma", "Ácido S-fenilmercaptúrico",
+         ("ACIDO S-FENILMERCAPTURICO", "ACIDO S-FENIL MERCAPTURICO", "ACIDO S FENILMERCAPTURICO", "ACIDO FENILMERCAPTURICO",
+          "ACIDO FENIL-MERCAPTURICO", "ACIDO FENIL MERCAPTURICO", "SPMA")),
+        ("ibe_cromo", "Cromo", ("CROMO URINARIO", "CROMO NA URINA", "CROMO")),
+        ("ibe_cadmio", "Cádmio", ("CADMIO URINARIO", "CADMIO NA URINA", "CADMIO")),
+        ("ibe_ala", "Ácido delta-aminolevulínico",
+         ("ACIDO DELTA AMINOLEVULINICO", "ACIDO DELTA-AMINOLEVULINICO", "ACIDO DELTA AMINO LEVULINICO", "ACIDO DELTAMINOLEVULINICO", "ALA-U", "ALA U")),
+        ("ibe_chumbo", "Chumbo", ("CHUMBO SANGUINEO", "CHUMBO NO SANGUE", "CHUMBO SERICO", "CHUMBO")),
+        ("ibe_tricloroacetico", "Ácido tricloroacético", ("ACIDO TRICLOROACETICO", "ACIDO TRICLORO-ACETICO")),
+        ("ibe_carboxi_hb", "Carboxi-hemoglobina",
+         ("CARBOXIHEMOGLOBINA", "CARBOXI-HEMOGLOBINA", "CARBOXI HEMOGLOBINA", "CARBOXIEMOGLOBINA")),
+        ("ibe_acetona", "Acetona", ("ACETONA URINARIA", "ACETONA NA URINA", "ACETONA")),
+        ("ibe_metanol", "Metanol", ("METANOL URINARIO", "METANOL NA URINA", "METANOL")),
+        ("ibe_manganes", "Manganês", ("MANGANES",)),
+        ("ibe_aluminio", "Alumínio", ("ALUMINIO",)),
+    )),
     # --- Resto do hemograma. Opcionais: só entram na tela quando lidos. ---
     Parametro("eritrocitos", "Eritrócitos", "milhões/mm³",
               ("ERITROCITOS", "HEMACIAS", "GLOBULOS VERMELHOS"),
@@ -249,7 +332,7 @@ PARAMETROS: dict[str, Parametro] = {p.chave: p for p in (
               unidade_rx=r"F\s?L\b|U?\s?M\s?3\b|FENTOLITROS?\b"),
     Parametro("hcm", "HCM", "pg",
               ("HCM", "HEMOGLOBINA CORPUSCULAR MEDIA"),
-              (23, 29), (31, 35), unidade_rx=r"P\s?G\b|PICOGRAMAS?\b", plausivel=(10, 50), opcional=True,
+              (23, 29), (31, 37), unidade_rx=r"P\s?G\b|PICOGRAMAS?\b", plausivel=(10, 50), opcional=True,
               exclui_antes=("CONCENTRACAO", "CONCENTRACAO DE", "CONC.", "CONC. DE")),
     Parametro("chcm", "CHCM", "g/dL",
               ("CHCM", "CONCENTRACAO DE HEMOGLOBINA CORPUSCULAR MEDIA", "CONCENTRACAO HEMOGLOBINA CORPUSCULAR MEDIA"),
@@ -281,7 +364,8 @@ PARAMETROS: dict[str, Parametro] = {p.chave: p for p in (
             Parametro(chave, nome, "%", nomes, *pct, unidade_rx=r"%", plausivel=(0, 100),
                       exclui=exclui, opcional=True, faixa_entre_outras=True),
             Parametro(f"{chave}_abs", nome, "/mm³", nomes, *conta, plausivel=(0, 100000),
-                      unidade_rx=r"/?\s?MM\s?3|/\s?UL\b|/\s?CMM|CELS?\s?/\s?MM\s?3",
+                      # "316 /MM'" é o "/mm³" com o expoente lido como apóstrofo (23/12/2026).
+                      unidade_rx=r"/?\s?MM\s?3|/\s?UL\b|/\s?CMM|CELS?\s?/\s?MM\s?3|/\s?MM\b",
                       exclui=exclui, opcional=True, faixa_entre_outras=True),
         )
     ),
@@ -333,15 +417,40 @@ _FRONTEIRA_EXTRA = (
     "BILIRRUBINA", "FOSFATASE", "ACIDO URICO", "ACIDO", "SODIO", "POTASSIO", "CALCIO", "MAGNESIO", "FERRO", "FERRITINA",
     "ALBUMINA", "PROTEINAS", "AMILASE", "LIPASE", "CPK", "CREATINOFOSFOQUINASE", "TSH", "T4", "PSA", "INSULINA",
     "CORTISOL", "VITAMINA", "LIPOPROTEINA", "ZINCO", "CHUMBO", "COLINESTERASE", "MICROALBUMINURIA", "HEMACIAS NA URINA",
+    # Cabeçalho do aparelho de ECG ("C. HDL (MG/DL) 0 / IMC 32 (MG/DL)"): o HDL saía 32, que é o IMC (23/12/2026).
+    "IMC",
 )
 
 # Exame do BRNET → parâmetros. Casa contra o nome normalizado; a ordem importa
 # (hemoglobina glicada antes de hemograma, carboxi-hemoglobina fora de tudo).
 _EXAME_PARAMETROS: tuple[tuple[re.Pattern, tuple[str, ...]], ...] = (
-    (re.compile(r"CARBOXI"), ()),
+    (re.compile(r"CARBOXI"), ("ibe_carboxi_hb",)),
+    # Indicadores biológicos da NR-7 (21/12/2026), antes da creatinina e do álcool do toxicológico.
+    (re.compile(r"MUCONIC"), ("ibe_ttma",)),
+    (re.compile(r"\bMETIL ?HIPURIC"), ("ibe_metil_hipurico",)),
+    (re.compile(r"\bHIPURIC"), ("ibe_hipurico",)),
+    (re.compile(r"HEXANODIONA"), ("ibe_hexanodiona",)),
+    (re.compile(r"\bMANDELIC.*GLIOXIL|GLIOXIL.*MANDELIC"), ("ibe_mandelico", "ibe_fenilglioxilico")),
+    (re.compile(r"\bMANDELIC"), ("ibe_mandelico",)),
+    (re.compile(r"GLIOXIL"), ("ibe_fenilglioxilico",)),
+    (re.compile(r"\bETANOL\b|\bALCOOL ETILICO\b|\bALCOOLEMIA\b"), ("ibe_etanol",)),
+    (re.compile(r"\bCRESOL"), ("ibe_orto_cresol",)),
+    (re.compile(r"\bTOLUENO\b"), ("ibe_tolueno",)),
+    (re.compile(r"MERCAPTUR"), ("ibe_spma",)),
+    (re.compile(r"\bCROMO\b"), ("ibe_cromo",)),
+    (re.compile(r"\bCADMIO\b"), ("ibe_cadmio",)),
+    (re.compile(r"AMINOLEVUL"), ("ibe_ala",)),
+    (re.compile(r"\bCHUMBO\b"), ("ibe_chumbo",)),
+    (re.compile(r"TRICLORO ?ACET"), ("ibe_tricloroacetico",)),
+    (re.compile(r"\bACETONA\b"), ("ibe_acetona",)),
+    (re.compile(r"\bMETANOL\b"), ("ibe_metanol",)),
+    (re.compile(r"\bMANGANES\b"), ("ibe_manganes",)),
+    (re.compile(r"\bALUMINIO\b"), ("ibe_aluminio",)),
+    (re.compile(r"\bACIDO URICO\b"), ("acido_urico",)),
     (re.compile(r"\bHEMOGLOBINA GLICADA\b|\bHBA1C\b"), ("hba1c",)),
     (re.compile(r"\bHEMOGRAMA\b"), _HEMOGRAMA),
-    (re.compile(r"\bTOXICOLOG"), _TOXICOLOGICO),
+    # "AVALIAÇÃO LABORATORIAL" é a triagem toxicológica do kit (45 de 47 documentos de out–dez; 21/12/2026).
+    (re.compile(r"\bTOXICOLOG|\bAVALIACAO LABORATORIAL\b"), _TOXICOLOGICO),
     (re.compile(r"\bLIPIDOGRAMA\b|\bPERFIL LIPIDICO\b|\bCOLESTEROL TOTAL E FRACOES\b"),
      ("colesterol", "hdl", "ldl", "vldl", "triglic")),
     (re.compile(r"\bVLDL\b"), ("vldl",)),
@@ -363,8 +472,14 @@ _EXAME_PARAMETROS: tuple[tuple[re.Pattern, tuple[str, ...]], ...] = (
     (re.compile(r"\bBILIRRUBINA"), ("bilirrubina",)),
     (re.compile(r"\bFOSFATASE ALCALINA\b"), ("fosfatase_alcalina",)),
     (re.compile(r"\bSANGUE OCULTO\b"), ("sangue_oculto",)),
+    (re.compile(r"\bTIPAGEM SANGUINEA\b|\bGRUPO SANGUINEO\b|\bTIPO SANGUINEO\b|\bFATOR RH\b"), ("tipagem",)),
     (re.compile(r"\bPLAQUETAS\b"), ("plaquetas",)),
     (re.compile(r"\bRETICULOCIT"), ("reticulocitos", "reticulocitos_abs")),
+    (re.compile(r"\bANTI ?HBS\b|ANTICORPO\w* CONTRA (?:O )?ANTIGENO DE SUPERFICIE"), ("anti_hbs",)),
+    (re.compile(r"\bHBS ?AG\b|ANTIGENO DE SUPERFICIE|ANTIGENO AUSTRALIA"), ("hbsag",)),
+    (re.compile(r"\bANTI ?HCV\b|\bHEPATITE C\b"), ("anti_hcv",)),
+    (re.compile(r"\bCOPROCULTURA\b|\bCULTURA D[AE]S? FEZES\b"), ("coprocultura",)),
+    (re.compile(r"\bPARASITOLOG|\bPROTOPARASITOLOG|\bEPF\b"), ("parasitologico",)),
 )
 
 _DATA = re.compile(r"\b\d{1,2}/\d{1,2}/\d{2,4}\b")
@@ -718,7 +833,9 @@ _RX_HOMEM = re.compile(r"\b(?:HOMEM|HOMENS|HOMEN|HONEM|HAMENS|MASCULINO)\b|\bMAS
                        r"|\bMASC?\b(?=\s*\d)")
 _RX_MULHER = re.compile(r"\b(?:MULHER|MULHERES|MUIHER|MUIHERES|MULHARES|FEMININO)\b|\bFE(?:M|RN)\.|\bFEM\b(?=\s*\d)")
 # "Sexo: M", "Gênero / Genre: Masculino". "Para pacientes DO sexo feminino, anotar DUM" (ficha) não é o sexo.
-_RX_SEXO = re.compile(r"(?<!PACIENTES DO )(?<!PACIENTE DO )\b(?:SEXO|GENERO(?:\s*/\s*GENRE)?|GENRE|GENDER)\s*[:/]?\s*(MASCULINO|FEMININO|MALE|FEMALE|M|F)\b")
+_RX_SEXO = re.compile(r"(?<!PACIENTES DO )(?<!PACIENTE DO )\b(?:SEXO|GENERO(?:\s*/\s*GENRE)?|GENRE|GENDER)\s*[:/]?\s*(MASCULINO|FEMININO|MALE|FEMALE|M|F)\b"
+                      # "SEXO F M X": as opções do formulário, não a resposta (23/12/2026).
+                      r"(?!\W+(?:MASCULINO|FEMININO|M|F)\b)")
 _RX_ADULTO = re.compile(r"\bADU[LI]TOS?\b(?:\s+(?:ACIMA|MAIOR(?:ES)?)\s+DE\s+\d+\s+ANOS)?"
                         # v35: "SUPERIOR A 1 MES 70 A 99", "MAIOR QUE 1 ANO ATE 41": vale para todo adulto.
                         r"|\b(?:SUPERIOR|ACIMA|MAIOR(?:ES)?|MAICR|MAIS)\s+(?:A|DE|QUE)\s+(?:1[0-2]?|[2-9])\s+(?:MES(?:ES)?|ANOS?)\b(?!\W{0,3}(?:A|ATE|E)\s+\d+\s*(?:MES|ANO))")
@@ -1083,7 +1200,10 @@ def _faixa_recortada(p: Parametro, texto: str, sexo: Optional[str], adulto: bool
         # Faixas por idade dentro do sexo ("MASCULINO 15 a 16 anos 0,65-1,04 / 17 a 19 anos 0,69-1,10 / > 19 anos
         # 0,70-1,30"): vale a de adulto. Sem faixa de adulto, None. Antes pegava a primeira (15–16 anos) e marcava
         # creatinina de adulto como acima (lista do Breno, 23/11).
-        if _RX_FAIXA_ETARIA_NO_SEXO.search(texto):
+        # A faixa colada no rótulo do sexo já é a de adulto ("HOMEM 61 A 232 U/L CRIANCA ATE 15 ANOS < 488 U/L DE 15 A 17
+        # ANOS < 366 U/L"): as idades depois dela são das crianças (23/12/2026).
+        colada_no_sexo = p.unidade_rx and re.match(rf"\W*{_NUM_REF}\s*(?:A|ATE|-)?\s*{_NUM_REF}\s*(?:{p.unidade_rx})\W*CRIANCAS?\b", texto)
+        if _RX_FAIXA_ETARIA_NO_SEXO.search(texto) and not colada_no_sexo:
             adulta = _RX_ADULTO_NO_SEXO.search(texto)
             if not adulta:
                 return None
@@ -1127,8 +1247,8 @@ def _piso(p: Parametro, texto: str, adulto: bool) -> Optional[FaixaLaudo]:
         if p.ref_min and p.ref_min[0] <= minimo <= p.ref_min[1]:
             return FaixaLaudo(minimo, None)
     # Faixa em intervalo ("HOMEM 33 A 55 MG/DL"): o começo é o piso; o fim não é alteração no HDL (pente fino, 01/12).
-    m = _RX_INTERVALO.match(texto.lstrip(" :.-"))
-    if m and (adulto or not _RX_NAO_ADULTO.search(texto[:m.start()])):
+    m = _RX_INTERVALO.match(re.sub(rf"^\W*(?:{p.unidade_rx})?[ :.\-]*", "", texto))
+    if m:
         minimo = _numero(m.group(1))
         if p.ref_min and p.ref_min[0] <= minimo <= p.ref_min[1]:
             return FaixaLaudo(minimo, None)
@@ -1271,7 +1391,7 @@ def _faixa_pela_unidade(p: Parametro, texto: str) -> Optional[FaixaLaudo]:
 
 
 _RX_FAIXA_ETARIA = re.compile(
-    r"(?:(?P<de>\d{1,3})\s*A\s*(?P<ate>\d{1,3})\s*ANOS|(?:SUPERIOR A|ACIMA DE|MAIOR(?:ES)? (?:DE|QUE)|>\s?=?)\s*(?P<acima>\d{1,3})\s*ANOS"
+    r"(?:(?P<de>\d{1,3})\s*(?:ANOS\s*)?A\s*(?P<ate>\d{1,3})\s*ANOS|(?:SUPERIOR A|ACIMA DE|MAIOR(?:ES)? (?:DE|QUE)|>\s?=?)\s*(?P<acima>\d{1,3})\s*ANOS"
     # "HOMENS ATE 60 ANOS INFERIOR A 2,50 NG/ML ACIMA DE 60 ANOS INFERIOR A 4,00" (PSA, 15/12/2026).
     r"|(?:\bATE|\bABAIXO DE|\bMENOR(?:ES)? (?:DE|QUE)|<\s?=?)\s*(?P<teto_idade>\d{1,3})\s*ANOS"
     r"|(?P<desde>\d{1,3})\s*ANOS OU MAIS|(?P<adultos>\bADULTOS?\b))\s*[:\-]?\s*(?:(?:COM|EM) JEJUM\s*:?\s*)?"
@@ -1288,6 +1408,9 @@ def _faixa_por_idade(p: Parametro, texto: str, sexo: Optional[str], idade: Optio
     adulto = re.search(r"\bADULTOS?\b(?=\W{0,3}(?:FEM|FERN|MAS|HOM|MUL))", texto)
     if adulto:
         return _faixa_recortada(p, texto[adulto.end():adulto.end() + 160], sexo, True)
+    tabela = _faixa_tabela_sexo_idade(p, texto, sexo, idade)
+    if tabela is not None:
+        return tabela
     homem, mulher = _RX_HOMEM.search(texto), _RX_MULHER.search(texto)
     if homem or mulher:
         proprio, outro = (homem, mulher) if sexo == "M" else (mulher, homem) if sexo == "F" else (None, None)
@@ -1296,29 +1419,60 @@ def _faixa_por_idade(p: Parametro, texto: str, sexo: Optional[str], idade: Optio
         fim = outro.start() if outro and outro.start() > proprio.start() else len(texto)
         texto = texto[proprio.end():fim]
     for m in _RX_FAIXA_ETARIA.finditer(texto):
-        if m.group("adultos"):
-            # "150.000 A 450.000/MM EM ADULTOS 140.000 A ...": rótulo da faixa de trás (plaquetas, AMSPEC, 10/12/2026).
-            if re.search(rf"{_NUM_REF}{_UNIDADE_REF}\s*(?:A|ATE|-)\s*{_NUM_REF}[^\d]{{0,12}}?\b(?:EM|PARA|P/)\s*$",
-                         texto[:m.start()]):
-                continue
-            dentro = True
-        elif m.group("de"):
-            dentro = int(m.group("de")) <= idade <= int(m.group("ate"))
-        elif m.group("teto_idade"):
-            dentro = idade <= int(m.group("teto_idade"))
-        else:
-            dentro = idade > int(m.group("acima")) if m.group("acima") else idade >= int(m.group("desde"))
-        if not dentro:
+        if not _idade_na_linha(m, idade, texto):
             continue
-        r = re.match(rf"{_NUM_REF}{_UNIDADE_REF}\s*(?:A|ATE|-)\s*{_NUM_REF}(?![\d])", texto[m.end():])
-        if r:
-            return _intervalo(p, r)
-        t = _RX_TETO.match(texto[m.end():])
-        if t:
-            exclusivo = t.group(3) is not None
-            maximo = _numero(t.group(4) if exclusivo else t.group(2))
-            return FaixaLaudo(None, maximo, exclusivo) if _no_lugar_certo(p, None, maximo) else None
+        return _faixa_da_celula(p, texto[m.end():])
+    return None
+
+
+def _idade_na_linha(m: re.Match, idade: float, texto: str) -> bool:
+    """A linha de `_RX_FAIXA_ETARIA` em `texto` vale para a idade do paciente."""
+    if m.group("adultos"):
+        # "150.000 A 450.000/MM EM ADULTOS 140.000 A ...": rótulo da faixa de trás (plaquetas, AMSPEC, 10/12/2026).
+        return not re.search(rf"{_NUM_REF}{_UNIDADE_REF}\s*(?:A|ATE|-)\s*{_NUM_REF}[^\d]{{0,12}}?\b(?:EM|PARA|P/)\s*$",
+                             texto[:m.start()])
+    if m.group("de"):
+        return int(m.group("de")) <= idade <= int(m.group("ate"))
+    if m.group("teto_idade"):
+        return idade <= int(m.group("teto_idade"))
+    return idade > int(m.group("acima")) if m.group("acima") else idade >= int(m.group("desde"))
+
+
+def _faixa_da_celula(p: Parametro, texto: str) -> Optional[FaixaLaudo]:
+    """A faixa no começo de `texto`: "13 A 43 MG/DL" ou um teto ("< 45 U/L", "ATE 40")."""
+    r = re.match(rf"{_NUM_REF}{_UNIDADE_REF}\s*(?:A|ATE|-)\s*{_NUM_REF}(?![\d])", texto)
+    if r:
+        return _intervalo(p, r)
+    t = _RX_TETO.match(texto)
+    if t:
+        exclusivo = t.group(3) is not None
+        maximo = _numero(t.group(4) if exclusivo else t.group(2))
+        return FaixaLaudo(None, maximo, exclusivo) if _no_lugar_certo(p, None, maximo) else None
+    return None
+
+
+def _faixa_tabela_sexo_idade(p: Parametro, texto: str, sexo: Optional[str], idade: float) -> Optional[FaixaLaudo]:
+    """Tabela com uma coluna por sexo e uma linha por idade, o cabeçalho "HOMENS MULHERES" no alto (Centrolab, TGO e
+    TGP; 18/12/2026): "HOMENS MULHERES 1 A 30 DIAS 20 A 54 U/L 21 A 54 U/L ... ADULTOS < 45 U/L < 34 U/L". O recorte
+    por rótulo de sexo de `_faixa_por_idade` ficava com o nada entre "HOMENS" e "MULHERES". Vale a coluna do sexo na
+    linha da idade, com as duas células cabendo no parâmetro."""
+    cab = _RX_CABECALHO_SEXO.search(texto)
+    if cab is None or sexo not in ("M", "F"):
         return None
+    # "DULTOS": o OCR comeu o "A" da linha de adulto (Centrolab).
+    resto = re.sub(r"(?<![A-Z])DULTOS?\b", "ADULTOS", texto[cab.end():])
+    celula = (rf"(?:{_NUM_REF}\s*(?:A|ATE|-)\s*{_NUM_REF}|(?:<\s?=?|INFERIOR A|MENOR QUE|ATE)\s*{_NUM_REF})"
+              rf"(?![\d.,]?\d)(?:\s*(?:{p.unidade_rx}))?")
+    for m in _RX_FAIXA_ETARIA.finditer(resto):
+        if not _idade_na_linha(m, idade, resto):
+            continue
+        linha = re.match(rf"\W*(?P<c1>{celula})\W*(?P<c2>{celula})", resto[m.end():])
+        if not linha:
+            return None
+        primeira = (sexo == "M") == bool(cab.group("hm"))
+        propria, outra = (linha.group("c1"), linha.group("c2")) if primeira else (linha.group("c2"), linha.group("c1"))
+        faixa = _faixa_da_celula(p, propria)
+        return faixa if faixa is not None and _faixa_da_celula(p, outra) is not None else None
     return None
 
 
@@ -1357,8 +1511,25 @@ def _faixa_linha_adulto(p: Parametro, texto: str, sexo: Optional[str]) -> Option
     return None
 
 
+# A tabela da SBD: a referência diagnóstica e, depois dela, a meta de quem já trata diabetes, por idade.
+_RX_HBA1C_META = re.compile(r"\bMETAS?\b|\bIDOSOS?\b|\bCONTROLE (?:ADEQUADO|GLICEMICO)\b")
+
+
+# "HB A1C 5,6 % VIDE ABAIXO": a referência fica depois do cabeçalho da página seguinte (DNA, Salvador, 22/12/2026).
+_RX_HBA1C_VIDE = re.compile(r"\bVIDE (?:ABAIXO|NOTA|OBS\w*|INTERPRETACAO|TABELA)\b")
+_JANELA_HBA1C_VIDE = 2500
+
+
 def _faixa_hba1c(depois: str) -> Optional[FaixaLaudo]:
-    return FaixaLaudo(None, 5.7, True) if _RX_HBA1C_NORMAL.search(depois) else None
+    """O corte de 5,7% perto do valor ou, quando o laudo manda ver adiante, na página seguinte: aí só ao lado de
+    "diabetes", para não pegar a faixa de outro exame."""
+    if _RX_HBA1C_NORMAL.search(depois[:300]):
+        return FaixaLaudo(None, 5.7, True)
+    if _RX_HBA1C_VIDE.search(depois[:60]):
+        for m in _RX_HBA1C_NORMAL.finditer(depois):
+            if "DIABET" in depois[max(0, m.start() - 80):m.end() + 80]:
+                return FaixaLaudo(None, 5.7, True)
+    return None
 
 
 def _faixa_do_laudo(p: Parametro, depois: str, sexo: Optional[str]) -> Optional[FaixaLaudo]:
@@ -1367,6 +1538,10 @@ def _faixa_do_laudo(p: Parametro, depois: str, sexo: Optional[str]) -> Optional[
     nada: assim ele não muda faixa que já era lida ("150 450" sem conector é um par,
     e juntar viraria 150.450).
     """
+    if p.chave == "hba1c":
+        # O "ADULTOS MENOR QUE 7,0%" da meta terapêutica vencia o "NORMAL MENOR QUE 5,7%" impresso antes dela: 46 de 308
+        # laudos desde 03/12, com 5,7% a 6,7% saindo normal (22/12/2026).
+        depois = _RX_HBA1C_META.split(depois, maxsplit=1)[0]
     # O OCR lê o zero do começo da faixa como a letra O: "o a 240 /mm³".
     depois = _RX_ZERO_LIDO_COMO_O.sub("0", depois)
     # v35: "8700 MM 3 4.000 A 12.000": o "3" solto virava o par "3 4.000" e a faixa era descartada (mesmo comprimento).
@@ -1545,6 +1720,8 @@ class Leitura:
 _SIGLA_PONTUADA = re.compile(r"(?<![A-Z0-9.])(?:[A-Z]\.){2,}[A-Z]?\.?(?![A-Z0-9])")
 
 
+_RX_SIGLA_BILIRRUBINA = re.compile(r"\bB[DIT]-(?=BILIRRUBINA)")
+_RX_IDADE_MAIS = re.compile(r"(?i)\b(1[89]|20)\s+anos\s*\+")
 _RX_ANTERIORES = re.compile(r"(?i)resultados?\s+anteriores?")
 _RX_RESULTADO_DATADO = re.compile(r"(?i)\bresultado\s*:?\s*[<>]?\s*\d[\d.,]*.{0,25}?\bdata\s*:?\s*\d{1,2}/\d{1,2}/\d{2,4}")
 
@@ -1576,12 +1753,16 @@ def _texto_normalizado(markdown: str) -> tuple[str, list[tuple[int, int]]]:
                 continue
         elif indice <= anteriores_ate and _RX_RESULTADO_DATADO.search(linha):
             continue
+        # "19 anos +: 10 a 49 U/L": o "+" some na normalização, e sem ele a linha parece de quem tem 19 (23/12/2026).
+        linha = _RX_IDADE_MAIS.sub(r"\1 anos ou mais ", linha)
         # Rótulo com pontilhado ("HEMOGLOBINA..... 13,2", "V.C.M...... 94,4"): sem isto o valor não é lido
         # (619 documentos do Unicodoc, laboratório Qualimetra; 23/11).
         trecho = re.sub(r" {2,}", " ", re.sub(r"(?:\s*\.){2,}\s*:?", " ", _DATA.sub(" ", normalizar(_HORA.sub(" ", linha))))).strip()
         # Sigla com ponto entre as letras ("V.C.M.", "R.D.W.", "C.H.C.M."): o Textract escreve assim em alguns
         # laboratórios e o nome não casava (24/11).
         trecho = _SIGLA_PONTUADA.sub(lambda m: m.group(0).replace(".", ""), trecho)
+        # "BD-Bilirrubina Total : 0,50 mg/dL": a sigla colada escondia o nome (23/12/2026).
+        trecho = _RX_SIGLA_BILIRRUBINA.sub("", trecho)
         if trecho:
             linhas.append((trecho, indice))
     partes: list[str] = []
@@ -1831,6 +2012,220 @@ def _faixa_tabela_lipides(p: Parametro, norm: str, depois_de: int) -> Optional[F
     return FaixaLaudo(None, limite, True) if _no_lugar_certo(p, None, limite) else None
 
 
+_RX_HORA = re.compile(r"\b\d{1,2} \d{2}(?: \d{2})? (?:BRT|BRST|HRS?|H)\b")
+
+
+def _faixa_no_cabecalho(p: Parametro, norm: str, inicio: int) -> Optional[FaixaLaudo]:
+    """A referência impressa à direita do nome, um pouco acima dele, que o OCR entrega antes do nome, logo depois do
+    cabeçalho da tabela: "RESULTADO INTERVALO DE REFERENCIA 7 A 52 U/L TRANSAMINASE PIRUVICA - TGP 21 U/L" (DASA,
+    21/12/2026: TGP e GGT ficavam sem a faixa ou com a do horário da assinatura). Só com o cabeçalho colado e a unidade
+    do exame: a faixa solta antes do nome costuma ser a do exame anterior ("GLICOSE 90 MG/DL VALOR DE REFERENCIA 70 A
+    99 MG/DL UREIA 30")."""
+    antes = norm[max(0, inicio - 90):inicio]
+    m = re.search(rf"\bRESULTADOS?\W+(?:INTERVALO|VALOR(?:ES)?) DE REFERENCIA\W+{_NUM_REF}\s*(?:A|ATE|-)\s*{_NUM_REF}"
+                  rf"\s*(?:{p.unidade_rx})(?P<meio>[^\d]{{0,45}})$", antes) if p.unidade_rx else None
+    # Entre a faixa e o nome achado, só outro nome do mesmo exame ("7 A 52 U/L TRANSAMINASE PIRUVICA - TGP").
+    if not m or (m.group("meio").strip(" -:/()") and not _RX_NOME[p.chave].search(m.group("meio"))):
+        return None
+    return _intervalo(p, _Grupos.de(m.group(1), m.group(2)))
+
+
+# ---------------------------------------------------------------------------
+# Faixa impressa fora do lugar de sempre (bateria de 30 documentos, 23/12/2026)
+# ---------------------------------------------------------------------------
+# Dos 63 valores sem referência, mais da metade tinha a faixa no laudo, e quatro alterações ficavam escondidas (TGP 56
+# contra 10 a 49, HDL 35, colesterol 199, linfócitos 3.404). Só rodam quando todas as leituras acima não acharam nada,
+# e cada uma exige o desenho inteiro da linha, não só um número por perto.
+_PAR_SOLTO = rf"{_NUM_REF}(?:\s*(?:A|ATE|-[\s-]*)\s*|\s+){_NUM_REF}(?![\d])"
+_CELULA_SINAL = (rf"(?:(?:INFERIOR|SUPERIOR) A|(?:MENOR|MAIOR) QUE|ABAIXO DE|ACIMA DE|ATE|[<>]\s?=?)\s*{_NUM_REF}"
+                 rf"|{_NUM_REF}\s*(?:A|ATE|-)\s*{_NUM_REF}")
+_RX_ROTULO_SEXO_FIM = re.compile(r"\b(?:(MASCULINO|HOMEM|HOMENS)|FEMININO|MULHER|MULHERES)\W*$")
+
+
+def _unidade_solta(p: Parametro) -> str:
+    return rf"(?:(?:{p.unidade_rx})\W*)"
+
+
+def _celula_de_adulto(p: Parametro, texto: str) -> Optional[FaixaLaudo]:
+    return _piso(p, texto, True) if p.piso else _faixa_da_celula(p, texto)
+
+
+def _faixa_adulto_antes(p: Parametro, antes: str, depois: str) -> Optional[FaixaLaudo]:
+    """Referência em duas linhas com o nome e o resultado no meio, na altura entre as duas: "ADULTOS ACIMA DE 20 ANOS
+    INFERIOR A 190 MG/DL COLESTEROL TOTAL 199 MG/DL CRIANCAS E ADOLESCENTES. INFERIOR A 170". A linha das crianças logo
+    depois do valor é o que prova que a dos adultos, logo antes do nome, é deste exame."""
+    un = _unidade_solta(p)
+    if not re.match(rf"\W*{un}?CRIANCAS?\b", depois):
+        return None
+    m = re.search(rf"\bADULTOS?\b(?:\s+(?:ACIMA|MAIORES) DE \d+ ANOS)?\W*(?:COM (?:OU SEM )?JEJUM\W*)?(?P<celula>{_CELULA_SINAL})"
+                  rf"\s*{un}?(?:SEM JEJUM\W*(?:{_CELULA_SINAL})\s*{un}?)?$", antes[-150:])
+    return _celula_de_adulto(p, m.group("celula")) if m else None
+
+
+def _valor_e_faixa_antes(p: Parametro, antes: str, depois: str) -> Optional[tuple[float, str, int, int, FaixaLaudo]]:
+    """O resultado e a faixa do adulto na linha de cima do nome: "1,11 MG/DL ADULTO 0,60 A 1,30 MG/DL CREATININA CRIANCA
+    0 A 1 SEMANA ...". (valor, como exibir, distâncias do começo e do fim do número até o nome, faixa.)"""
+    if not re.match(r"\W*CRIANCAS?\b", depois):
+        return None
+    un = _unidade_solta(p)
+    m = re.search(rf"{_NUMERO}\s*{un}ADULTOS?\W*(?P<celula>{_CELULA_SINAL})\s*{un}?$", antes)
+    if not m or _referencia_antes(antes, m.start(1)):
+        return None
+    valor, faixa = _numero(m.group(1)), _celula_de_adulto(p, m.group("celula"))
+    if faixa is None or not p.plausivel[0] <= valor <= p.plausivel[1]:
+        return None
+    return valor, m.group(1), len(antes) - m.start(1), len(antes) - m.end(1), faixa
+
+
+def _faixa_entre_nome_e_resultado(p: Parametro, antes: str, entre: str) -> Optional[FaixaLaudo]:
+    """A tabela da referência entre o nome e o "RESULTADO": a linha dos adultos encostada nele ("UREIA ... 1 A 13 ANOS 8 A
+    36 METODO AUTOMATIZADO ADULTOS 15 A 45 RESULTADO 36") ou a única faixa, com o cabeçalho encostado no nome ("VALORES DE
+    REFERENCIA RETICULOCITOS 0,2% A 2,0% MATERIAL ... RESULTADO 0,8")."""
+    un = _unidade_solta(p)
+    m = re.search(rf"\bADULTOS?\W*(?P<celula>{_CELULA_SINAL})\s*{un}?RESULTADO\W*$", entre)
+    if m:
+        return _celula_de_adulto(p, m.group("celula"))
+    if p.piso or not re.search(r"\bRESULTADO\W*$", entre) or not re.search(r"\bREFERENCIA\W*$", antes) \
+            or _RX_NAO_ADULTO.search(entre) or _RX_HOMEM.search(entre) or _RX_MULHER.search(entre):
+        return None
+    m = re.match(rf"\W*{_NUM_REF}\s*{un}?A\s*{_NUM_REF}\s*(?:{p.unidade_rx})", entre)
+    return _intervalo(p, _Grupos.de(m.group(1), m.group(2))) if m else None
+
+
+def _faixa_sexo_em_volta_do_resultado(p: Parametro, entre: str, depois: str, sexo: Optional[str]) -> Optional[FaixaLaudo]:
+    """O resultado na altura entre as duas linhas do sexo: "TGP HOMEM. INFERIOR A 45 U/L RESULTADO 27 U/L MULHER INFERIOR A
+    34 U/L"."""
+    un = _unidade_solta(p)
+    homem = re.match(rf"\W*(?:HOMEM|HOMENS|MASCULINO)\W*(?P<celula>{_CELULA_SINAL})\s*{un}?RESULTADO\W*$", entre)
+    mulher = re.match(rf"\W*{un}?(?:MULHER|MULHERES|FEMININO)\W*(?P<celula>{_CELULA_SINAL})\s*{un}", depois)
+    if not homem or not mulher or sexo not in ("M", "F"):
+        return None
+    return _celula_de_adulto(p, (homem if sexo == "M" else mulher).group("celula"))
+
+
+def _faixa_na_linha_de_baixo(p: Parametro, norm: str, nome_fim: int, valor_ini: int, valor_fim: int,
+                             nomes_em: list[tuple[int, int]], sexo: Optional[str]) -> Optional[FaixaLaudo]:
+    """Hemograma com a coluna da referência meia linha abaixo: a faixa sai depois do nome seguinte e antes do valor dele
+    ("LINFOCITOS 37 % 3.404 /MM3 20.0 40.0 LINFOCITOS ATIPICOS 900 - 2.900 0 %", "HEMOGLOBINA 14,10 G/DL HEMATOCRITO 13,0 A
+    17,0 12,0 A 15,0 43,80 %"). No laudo que imprime nome, faixa e valor nessa ordem, a faixa depois do próprio nome cabe
+    neste exame, e aí a de baixo é do outro."""
+    if p.chave not in _HEMOGRAMA:
+        return None
+    un = _unidade_solta(p)
+    propria = re.search(_PAR_SOLTO, norm[nome_fim:valor_ini])
+    if propria and _intervalo(p, _Grupos.de(propria.group(1), propria.group(2))):
+        return None
+    seguinte = next((s for s in nomes_em if s[0] >= valor_fim), None)
+    if seguinte is None or not re.fullmatch(rf"\W*{un}?(?:{_PAR_SOLTO}\W*%?\W*)?", norm[valor_fim:seguinte[0]]):
+        return None
+    m = re.match(rf"\W*(?:A?TIPICOS\W*)?{_PAR_SOLTO}(?:\W+{_PAR_SOLTO})?\W+[\dO]+(?:[.,]\d+)?\s*(?:%|G\s?/\s?DL|FL\b|PG\b)",
+                 norm[seguinte[1]:seguinte[1] + 70])
+    if not m:
+        return None
+    primeira = _intervalo(p, _Grupos.de(m.group(1), m.group(2)))
+    if m.group(3) is None:
+        return primeira
+    segunda = _intervalo(p, _Grupos.de(m.group(3), m.group(4)))
+    cab = None
+    for cab in _RX_CABECALHO_SEXO.finditer(norm, max(0, nome_fim - 800), nome_fim):
+        pass
+    if primeira is None or segunda is None or cab is None or sexo is None:
+        return None
+    return primeira if (sexo == "M") == bool(cab.group("hm")) else segunda
+
+
+def _faixa_da_contagem_depois_do_percentual(p: Parametro, depois: str) -> Optional[FaixaLaudo]:
+    """"0 /MM3 0 2% 0 200/MM3": as duas faixas sem o hífen, a do percentual e a da contagem com a unidade colada."""
+    if not p.chave.endswith("_abs"):
+        return None
+    m = re.match(rf"\W*{_unidade_solta(p)}?{_NUM_REF}\s+{_NUM_REF}\s*%\W*{_NUM_REF}\s+{_NUM_REF}\s*(?:{p.unidade_rx})", depois)
+    if m:
+        return _intervalo(p, _Grupos.de(m.group(3), m.group(4)))
+    # "[0 - 2%] [0 - 200/MM3]" lido "0 2% 200/MM3": o basófilo sempre parte do zero, então só o teto basta. Nos outros o
+    # número solto não prova nada (no mesmo laudo o monócito "0 - 800" saiu "300").
+    if p.chave != "basofilos_abs":
+        return None
+    m = re.match(rf"\W*{_unidade_solta(p)}?0\s*-?\s*[1-3]\s*%\W*{_NUM_REF}\s*(?:{p.unidade_rx})", depois)
+    return _intervalo(p, _Grupos.de("0", m.group(1))) if m else None
+
+
+def _faixa_zero_a_zero(p: Parametro, valor: float, depois: str) -> Optional[FaixaLaudo]:
+    """"BASTONETES 0,0 % 0 /MM3 0,0 % - 0,0 CELS/MM3": o esperado é nenhum, e o resultado é nenhum."""
+    if p.chave not in ("bastonetes", "bastonetes_abs") or valor != 0:
+        return None
+    zero = r"0(?:[.,]0+)?(?![\d.,])"
+    # Entre o percentual e a faixa vem a contagem dele, que também tem de ser zero.
+    return FaixaLaudo(0.0, 0.0) if re.match(rf"\s*%?\W*(?:(?:{zero}\s*/?\s?)?MM\s?3\W*)?{zero}\s*%?\s*(?:-|A)\s*{zero}", depois) else None
+
+
+def _faixa_sexo_antes_do_nome(p: Parametro, antes: str, depois: str, sexo: Optional[str]) -> Optional[FaixaLaudo]:
+    """O rótulo do primeiro sexo na linha de cima do nome: "MASCULINO VPM 10,2 FL 7,4 A 11,4 FL FEMININO 7,9 A 10,8 FL"."""
+    rotulo = _RX_ROTULO_SEXO_FIM.search(antes)
+    if not rotulo or sexo not in ("M", "F"):
+        return None
+    outro = r"(?:FEMININO|MULHER|MULHERES)" if rotulo.group(1) else r"(?:MASCULINO|HOMEM|HOMENS)"
+    par = rf"{_NUM_REF}\s*(?:A|ATE|-)\s*{_NUM_REF}"
+    m = re.match(rf"\W*{_unidade_solta(p)}?{par}\W*{_unidade_solta(p)}?{outro}\W*{par}", depois)
+    if not m:
+        return None
+    faixas = [_intervalo(p, _Grupos.de(m.group(i), m.group(i + 1))) for i in (1, 3)]
+    if None in faixas:
+        return None
+    return faixas[0] if (sexo == "M") == bool(rotulo.group(1)) else faixas[1]
+
+
+def _faixa_adulto_depois_dos_menores(p: Parametro, trecho: str) -> Optional[FaixaLaudo]:
+    """A linha dos adultos sozinha no fim das tabelas de menores de cada sexo: "MASCULINO 1 A 30 DIAS ... FEMININO ... 16 A
+    18 ANOS 47 A 119 U/L ADULTOS 30 A 120 U/L" (fosfatase alcalina)."""
+    if len(re.findall(r"\bADULTOS?\b", trecho)) != 1:
+        return None
+    # "DE 13 A 18 ANOS DE 0,42 A 5,23 MICROUI/ML ADULTOS DE 0,35 A 4,94 MICROUI/ML GESTANTES ..." (TSH do Hermes Pardini).
+    m = re.search(rf"\b1[5-9]\s*ANOS\W*(?:DE\s+)?{_NUM_REF}\s*(?:A|ATE|-)\s*{_NUM_REF}\s*{_unidade_solta(p)}?ADULTOS?\W*(?:DE\s+)?"
+                  rf"{_NUM_REF}\s*(?:A|ATE|-)\s*{_NUM_REF}\s*(?:{p.unidade_rx})", trecho)
+    return _intervalo(p, _Grupos.de(m.group(3), m.group(4))) if m else None
+
+
+def _faixa_com_sinal_perdido(p: Parametro, depois: str) -> Optional[FaixaLaudo]:
+    """"REFERENCIA 150 DESEJAVEL 150 200 LIMITROFE": o OCR comeu o "<", e o limítrofe começar onde o desejável acaba prova
+    que o número é o teto."""
+    if p.chave not in ("colesterol", "triglic"):
+        return None
+    m = re.match(rf"\W*{_unidade_solta(p)}?(?:VALOR(?:ES)? DE )?REFERENCIA\W*{_NUM_REF}\W*{_unidade_solta(p)}?DESEJAVEL\W*"
+                 rf"{_NUM_REF}(?:\s*(?:A|-)\s*|\s+){_NUM_REF}\W*{_unidade_solta(p)}?LIMITROFE", depois)
+    if not m or not 0 <= _numero(m.group(2)) - _numero(m.group(1)) <= 1:
+        return None
+    teto = _numero(m.group(1))
+    return FaixaLaudo(None, teto, True) if _no_lugar_certo(p, None, teto) else None
+
+
+def _faixa_idade_abreviada(p: Parametro, depois: str, idade: Optional[float]) -> Optional[FaixaLaudo]:
+    """"1,59 UI/ML 16A 61A 0,40 4,30 UI/ML": a linha "16a - 61a: 0,40 - 4,30" logo depois do resultado."""
+    m = re.match(rf"\W*{_unidade_solta(p)}?(\d{{1,2}})A\W+(\d{{2,3}})A\W+{_PAR_SOLTO}\s*(?:{p.unidade_rx})", depois)
+    if not m or idade is None or not int(m.group(1)) <= idade <= int(m.group(2)):
+        return None
+    return _intervalo(p, _Grupos.de(m.group(3), m.group(4)))
+
+
+# "VALORES REFERENCIAIS DESEJAVEIS COLESTEROL TOTAL COM OU SEM JEJUM INFERIOR A 190 MG/DL COLESTEROL HDL ... TRIGLICERIDES
+# COM JEJUM INFERIOR A 150MG/DL ... PARA CRIANCAS E ADOLESCENTES": a tabela depois de todos os resultados do lipidograma.
+_RX_LISTA_LIPIDES = re.compile(r"\bVALORES (?:DE )?REFERENCI\w*(?: DESEJAVEIS)?(?: PARA ADULTOS(?: ACIMA DE \d+ ANOS)?)?\W*"
+                               r"(?=COLESTEROL TOTAL\W*(?:COM\b|INFERIOR|MENOR|<|ATE\b))")
+
+
+def _faixa_lista_lipides(p: Parametro, norm: str, depois_de: int) -> Optional[FaixaLaudo]:
+    cab = _RX_LISTA_LIPIDES.search(norm, depois_de, depois_de + 700)
+    if not cab:
+        return None
+    fim = _RX_TABELA_LIPIDES_FIM.search(norm, cab.end(), cab.end() + 700)
+    tabela = norm[cab.end():fim.start() if fim else cab.end() + 700]
+    m = re.search(rf"(?:{_ROTULO_LIPIDES[p.chave]})\W*(?:COM (?:OU SEM )?JEJUM\W*)?(?P<celula>{_CELULA_SINAL})", tabela)
+    if m is None:
+        # "... PARA CRIANCAS E ADOLESCENTES ... TRIGLICERIDES ADULTOS MAIORES DE 20 ANOS MENOR QUE 150 MG/DL".
+        m = re.compile(rf"(?:{_ROTULO_LIPIDES[p.chave]})\W*ADULTOS?(?: (?:MAIORES|ACIMA) DE \d+ ANOS)?\W*(?P<celula>{_CELULA_SINAL})"
+                       ).search(norm, cab.end(), cab.end() + 900)
+    return _celula_de_adulto(p, m.group("celula")) if m else None
+
+
 def _ler_texto(markdown: str, sexo_paciente: Optional[str], idade_paciente: Optional[float],
                linhas: Optional[list]) -> tuple[dict[str, Leitura], str, list[tuple[int, int]]]:
     norm, inicios = _texto_normalizado(markdown)
@@ -1841,6 +2236,20 @@ def _ler_texto(markdown: str, sexo_paciente: Optional[str], idade_paciente: Opti
     norm = _RX_TRANSAMINASE_PARTIDA.sub(lambda m: f"TRANSAMINASE {m.group(2)} {m.group(1)}", norm)
     # O "0" solto antes do número é o ícone do laudo lido pelo OCR: vira espaço (mesmo tamanho).
     norm = _RX_PLAQUETAS_PARTIDA.sub(lambda m: "CONTAGEM DE PLAQUETAS " + re.sub(r"^0 ", "  ", m.group(1)), norm)
+    # Horário da assinatura eletrônica ("ASSINADO ... (18/12/2026 - 12:43 BRT)" vira "12 43 BRT"): não é número do
+    # laudo. Lido como faixa "12 a 43", dava ao TGP uma referência que o laudo não tem (DASA, 21/12/2026).
+    norm = _RX_HORA.sub(lambda m: " " * len(m.group()), norm)
+    # O número do conselho não é resultado: "HEMOGRAMA COMPLETO COM PLAQUETAS 21/12/2026 ... CRM-PA 22.785" dava
+    # 22.785 plaquetas a um ASO sem hemograma nenhum (22/12/2026). Vira espaço, com o mesmo comprimento.
+    norm = _RX_NUMERO_CONSELHO.sub(lambda m: m.group(1) + " " * len(m.group(2)), norm)
+    # "RESULTADO 4, 4 MCG/L": o OCR separou o decimal, e o cromo de 4,4 saía 4 (22/12/2026). Mesmo comprimento.
+    norm = _RX_DECIMAL_SEPARADO.sub(r"\1 \2,\3", norm)
+    # O conector da faixa lido torto: "32,0 AL 36,0%" e "150.000 . 400.000" (23/12/2026). Mesmo comprimento.
+    norm = re.sub(r"(?<=\d )AL(?= \d)", "A ", norm)
+    norm = re.sub(r"(?<=\d{3}\.000 )\.(?= \d{3}\.000\b)", "-", norm)
+    # "26,0 - - 34,0" é uma faixa; em "0 7 - - 0 A 735" os traços separam duas.
+    norm = re.sub(r"(?<=\d )- -(?= \d)(?! [\d.,]+ (?:A|-) )", "-  ", norm)
+    norm = re.sub(r"(?<= \d,\d\d )3(?= \d,\d\d MG/DL)", "A", norm)  # "MASCULINO 0,70 3 1,30 MG/DL"
     nomes_em = [m.span() for m in _RX_FRONTEIRA.finditer(norm)]
     fronteiras = [a for a, _ in nomes_em]
 
@@ -1869,7 +2278,7 @@ def _ler_texto(markdown: str, sexo_paciente: Optional[str], idade_paciente: Opti
     donos = {f: {k for k in PARAMETROS if _RX_NOME[k].match(norm, f)} for f in fronteiras}
     leituras: dict[str, Leitura] = {}
     for chave, p in PARAMETROS.items():
-        if p.linha:
+        if p.linha or p.leitor:
             continue
         anterior_fim: Optional[int] = None
         for m in _nomes_no_texto(chave, norm):
@@ -1913,7 +2322,8 @@ def _ler_texto(markdown: str, sexo_paciente: Optional[str], idade_paciente: Opti
                                               referencia_texto=referencia)
                     break
                 continue
-            achado = _valor_numerico(p, jan)
+            achado = _valor_com_sinal(p, jan) if p.sinal else None
+            achado = achado or _valor_numerico(p, jan)
             if achado and chave == "glicemia":
                 achado = _valor_glicemia_embaralhado(p, norm, m.start(), ini, achado)
             if not achado and chave == "glicemia":
@@ -1933,6 +2343,11 @@ def _ler_texto(markdown: str, sexo_paciente: Optional[str], idade_paciente: Opti
                         achado = (achado[0], achado[1], achado[2] + r.end(), achado[3] + r.end())
             if not achado:
                 achado = _valor_unidade_antes(p, jan)
+            if not achado and chave not in leituras and p.unidade_rx and not p.milhar and (
+                    v := _valor_e_faixa_antes(p, norm[max(0, m.start() - 90):m.start()], norm[ini:ini + 20])):
+                leituras[chave] = Leitura(chave, p.nome, p.unidade, v[0], v[1], m.span(),
+                                          (m.start() - v[2], m.start() - v[3]), v[4])
+                break
             if achado and chave in _DIFERENCIAL:
                 # Coluna deslocada uma linha ("BASOFILOS 2.232 /MM3 1.500 A 4.000/MM3 LINFOCITOS"): a faixa colada no
                 # valor não é a deste parâmetro, então o valor também não é. Basófilo absoluto de 2.232 entrava acima
@@ -1952,7 +2367,8 @@ def _ler_texto(markdown: str, sexo_paciente: Optional[str], idade_paciente: Opti
                 valor, texto, a, b = achado
                 fim_valor = ini + b
                 seguinte = next((f for f in fronteiras if f >= fim_valor), len(norm))
-                faixa = _faixa_do_laudo(p, norm[fim_valor:seguinte], sexo)
+                faixa = (_faixa_no_cabecalho(p, norm, m.start())
+                         or _faixa_do_laudo(p, norm[fim_valor:seguinte], sexo))
                 if faixa is None:
                     # O mesmo analito de novo logo depois do valor não encerra a
                     # faixa: "89 mg/dL  Glicemia em jejum: Normal 70 a 99 mg/dL".
@@ -1976,6 +2392,10 @@ def _ler_texto(markdown: str, sexo_paciente: Optional[str], idade_paciente: Opti
                 pela_idade = _faixa_por_sexo_e_idade(p, trecho, sexo, idade_paciente)
                 if pela_idade is None:
                     pela_idade = _faixa_por_idade(p, trecho, sexo, idade_paciente)
+                if chave == "hba1c" and pela_idade is not None and (faixa is not None or (pela_idade.maximo or 0) >= 6.5):
+                    # "META TERAPEUTICA: ADULTOS MENOR QUE 7,0% IDOSO SAUDAVEL MENOR QUE 7,5%" é a meta de quem já trata
+                    # diabetes, não a referência: um 5,7% ("NORMAL MENOR QUE 5,7%") saía normal (22/12/2026).
+                    pela_idade = None
                 if pela_idade is not None:
                     faixa = pela_idade
                 if faixa is None:
@@ -2010,9 +2430,21 @@ def _ler_texto(markdown: str, sexo_paciente: Optional[str], idade_paciente: Opti
                     faixa = _faixa_pela_unidade(
                         p, norm[fim_valor:min(outro, fim_valor + 400) if chave in _DIFERENCIAL else fim_valor + 400])
                 if faixa is None and chave == "hba1c":
-                    faixa = _faixa_hba1c(norm[fim_valor:fim_valor + 300])
+                    faixa = _faixa_hba1c(norm[fim_valor:fim_valor + _JANELA_HBA1C_VIDE])
                 if faixa is None and not p.teto_da_tabela and not p.piso:
                     faixa = _faixa_linha_adulto(p, trecho, sexo)
+                if faixa is None and p.unidade_rx and not p.teto_da_tabela:
+                    antes_nome, depois_valor = norm[max(0, m.start() - 160):m.start()], norm[fim_valor:fim_valor + 200]
+                    faixa = (_faixa_adulto_antes(p, antes_nome, depois_valor)
+                             or _faixa_entre_nome_e_resultado(p, antes_nome, norm[m.end():ini + a])
+                             or _faixa_sexo_em_volta_do_resultado(p, norm[m.end():ini + a], depois_valor, sexo)
+                             or _faixa_da_contagem_depois_do_percentual(p, depois_valor)
+                             or _faixa_zero_a_zero(p, valor, depois_valor)
+                             or _faixa_na_linha_de_baixo(p, norm, m.end(), ini + a, fim_valor, nomes_em, sexo)
+                             or _faixa_sexo_antes_do_nome(p, antes_nome, depois_valor, sexo)
+                             or _faixa_adulto_depois_dos_menores(p, trecho)
+                             or _faixa_com_sinal_perdido(p, depois_valor)
+                             or _faixa_idade_abreviada(p, depois_valor, idade_paciente))
                 leitura = Leitura(chave, p.nome, p.unidade, valor, texto, m.span(), (ini + a, fim_valor), faixa)
                 # Fica a primeira ocorrência COM faixa. A primeira com valor pode ser o laudo médico citando o
                 # exame ("observa-se creatinina 1,4 mg/dL"), sem faixa, antes do laudo do laboratório.
@@ -2025,7 +2457,22 @@ def _ler_texto(markdown: str, sexo_paciente: Optional[str], idade_paciente: Opti
     for chave in _RX_LINHA_LIPIDES:
         lida = leituras.get(chave)
         if lida is not None and lida.valor is not None and lida.faixa is None:
-            faixa = _faixa_tabela_lipides(PARAMETROS[chave], norm, lida.valor_em[1])
+            faixa = (_faixa_tabela_lipides(PARAMETROS[chave], norm, lida.valor_em[1])
+                     or _faixa_lista_lipides(PARAMETROS[chave], norm, lida.valor_em[1]))
+            if faixa is not None:
+                leituras[chave] = replace(lida, faixa=faixa)
+    # Dois exames lado a lado ("HDL COLESTEROL 60 MG/DL ... ACIDO URICO 4,5 ... TABELA DE REFERENCIA HDL COLESTEROL"): o
+    # da outra coluna encerrava a busca antes da tabela do próprio exame (DASA, 22/12/2026).
+    for chave, lida in list(leituras.items()):
+        if lida.valor is None or lida.faixa is not None or lida.referencia_texto is not None or PARAMETROS[chave].leitor:
+            continue
+        depois = lida.valor_em[1]
+        t = re.search(rf"\bTABELA DE REFERENCIA\W+(?:D[AEO]\W+)?{_RX_NOME[chave].pattern}", norm[depois:depois + 900])
+        if t:
+            fim_titulo = depois + t.end()
+            fim = next((f for f in fronteiras if f >= fim_titulo and not _RX_NOME[chave].match(norm, f)), len(norm))
+            faixa = _faixa_do_laudo(PARAMETROS[chave], norm[fim_titulo:min(fim, fim_titulo + 300)],
+                                    sexo_paciente)
             if faixa is not None:
                 leituras[chave] = replace(lida, faixa=faixa)
     lida = leituras.get("ldl")
@@ -2033,8 +2480,14 @@ def _ler_texto(markdown: str, sexo_paciente: Optional[str], idade_paciente: Opti
         metas = _metas_ldl_por_risco(norm[lida.valor_em[1]:lida.valor_em[1] + 500])
         if metas:
             leituras["ldl"] = replace(lida, referencia_texto=metas)
+        folgada = _meta_ldl_mais_folgada(norm, *lida.nome_em, lida.valor_em[1])
+        if folgada is not None and lida.valor is not None and lida.valor >= folgada:
+            leituras["ldl"] = replace(lida, faixa=FaixaLaudo(None, folgada, teto_exclusivo=True),
+                                      referencia_texto=metas or f"meta do risco baixo: < {_fmt(folgada)} mg/dL")
     for chave, p in PARAMETROS.items():
         if p.linha and (lida := _ler_linha(p, markdown, inicios)) is not None:
+            leituras[chave] = lida
+        if p.leitor and (lida := _LEITORES[p.leitor](p, norm, fronteiras)) is not None:
             leituras[chave] = lida
     # O leucograma em tabela lido pela posição vale mais que o lido pelo texto (só quando a tabela fecha).
     for chave, pela_posicao in _diferencial_pelo_layout(linhas or [], norm, inicios).items():
@@ -2048,10 +2501,31 @@ def _ler_texto(markdown: str, sexo_paciente: Optional[str], idade_paciente: Opti
 
 # Meta do LDL por categoria de risco ("< 115 < 115 BAIXO < 100 < 100 INTERMEDIARIO ... < 40 < 40 EXTREMO", com e sem
 # jejum). Não há faixa normal única: a meta depende do risco do paciente, então o LDL continua sem classificação e a
-# tela mostra a tabela (15/12/2026).
+# tela mostra a tabela (15/12/2026). A exceção é o que passa até da meta do risco baixo, a mais folgada: está acima em
+# qualquer categoria (23/12/2026).
 _RX_META_LDL = re.compile(r"<\s*(\d+)\s*(?:<\s*\d+\s*)?(?:MG\s?/\s?DL\s*)?(MUITO ALTO|BAIXO|INTERMEDIARIO|ALTO|EXTREMO)\b")
 _NOME_RISCO = {"BAIXO": "baixo", "INTERMEDIARIO": "intermediário", "ALTO": "alto", "MUITO ALTO": "muito alto",
                "EXTREMO": "extremo"}
+
+
+_RX_META_RISCO_BAIXO = re.compile(
+    r"\bBAIXO(?: RISCO)?(?: CARDIOVASCULAR)?\W*(?:INFERIOR A|MENOR QUE|<)\s*(\d{3})\b|<\s*(\d{3})\s*(?:<\s*\d+\s*)?(?:MG\s?/\s?DL\s*)?BAIXO\b")
+# A meta do LDL no risco baixo é 115 ou 130; a do colesterol não HDL, impressa ao lado, é 145 ou 160.
+_META_LDL_BAIXO = (100, 130)
+
+
+def _meta_ldl_mais_folgada(norm: str, nome_ini: int, nome_fim: int, valor_fim: int) -> Optional[float]:
+    """O limite do LDL no risco baixo, na tabela logo acima do nome ("RISCO BAIXO INFERIOR A 130 MG/DL INTERMEDIARIO
+    INFERIOR A 100 MG/DL LDL COLESTEROL 142 MG/DL") ou depois do resultado."""
+    antes = re.search(r"\bRISCO\W+BAIXO\b.{0,30}\bINTERMEDIARIO\b.{0,30}$", norm[max(0, nome_ini - 90):nome_ini])
+    for trecho in ((antes.group(0),) if antes else ()) + (norm[nome_fim:valor_fim + 1300],):
+        if not re.search(r"\bRISCO\b", trecho):
+            continue
+        for m in _RX_META_RISCO_BAIXO.finditer(trecho):
+            meta = float(m.group(1) or m.group(2))
+            if _META_LDL_BAIXO[0] <= meta <= _META_LDL_BAIXO[1]:
+                return meta
+    return None
 
 
 def _metas_ldl_por_risco(trecho: str) -> Optional[str]:
@@ -2063,6 +2537,445 @@ def _metas_ldl_por_risco(trecho: str) -> Optional[str]:
     if len(metas) < 3:
         return None
     return "meta por risco: " + "; ".join(f"{_NOME_RISCO[k]} < {v}" for k, v in metas.items()) + " mg/dL"
+
+
+# ---------------------------------------------------------------------------
+# Resultado com sinal, Anti-HBs e fezes (21/12/2026)
+# ---------------------------------------------------------------------------
+_RX_SINAL = r"(<=?|>=?|INFERIOR A|SUPERIOR A|MENOR (?:DO )?QUE|MAIOR (?:DO )?QUE)"
+_ABAIXO_DE = ("<", "INFERIOR", "MENOR")
+
+
+def _sinalizado(sinal: str, texto: str) -> tuple[float, str]:
+    """"<" 0.02 → (logo abaixo de 0,02, "< 0,02"): o valor fica do lado certo do limite ("< 10" no Anti-HBs não é 10)."""
+    n = _numero(texto) if not re.fullmatch(r"\d+\.\d{1,2}", texto) else float(texto)
+    abaixo = sinal.startswith(_ABAIXO_DE)
+    exibir = re.sub(r"\.(?=\d{1,2}$)", ",", texto)
+    return math.nextafter(n, -math.inf if abaixo else math.inf), f"{'<' if abaixo else '>'} {exibir}"
+
+
+def _valor_com_sinal(p: Parametro, jan: str) -> Optional[tuple[float, str, int, int]]:
+    """O resultado com sinal logo depois do nome ("PSA TOTAL <0.02 NG/ML VIDE ABAIXO"). Só colado no nome (ou no
+    "RESULTADO"), com a unidade: o "< 4,0 ng/mL" mais adiante é a referência."""
+    m = re.match(rf"\W{{0,3}}(?:RESULTADO\W{{0,3}})?{_RX_SINAL}\s*{_NUMERO}\s*(?:{p.unidade_rx})", jan)
+    if not m:
+        return None
+    valor, texto = _sinalizado(m.group(1), m.group(2))
+    lo, hi = p.plausivel
+    return (valor, texto, m.start(1), m.end(2)) if lo <= valor <= hi else None
+
+
+def _bloco(p: Parametro, norm: str, ini: int, fronteiras: list[int], tamanho: int) -> str:
+    """Do fim do nome até o próximo exame de outro nome (ou `tamanho` caracteres)."""
+    rx = _RX_NOME[p.chave]
+    fim = next((f for f in fronteiras if f >= ini and not rx.match(norm, f)), len(norm))
+    return norm[ini:min(fim, ini + tamanho)]
+
+
+_UI_POR_ML = r"M?\s?U\s?[IL1]\s?/?\s?(?:M\s?[IL1]{1,2}\b|L\b)"  # "MUI ML": a barra some no OCR
+_RX_ANTI_HBS_VALOR = re.compile(rf"(?:{_RX_SINAL}\s*)?{_NUMERO}\W{{0,4}}(?:{_UI_POR_ML})")
+# O que vem antes do número da referência ("NAO REAGENTE INFERIOR A 10", "IGUAIS OU SUPERIORES A 10 UI/L").
+_RX_ANTES_DA_REFERENCIA = re.compile(r"(?:REAGENTE|REFERENCI\w*|IGUA(?:L|IS)(?: A)?|SUPERIORES A|PARTIR DE|\bDE|\bATE|ENTRE"
+                                     r"|PROTECAO|INDICA\w*)\W*$")
+# Só o corte do "Não reagente" também vale ("NAO REAGENTE INFERIOR A 10,0 UI/L": de 10 para cima é reagente).
+_RX_ANTI_HBS_PISO = re.compile(rf"(?:(?:SUPERIOR|MAIOR)(?:ES)? OU IGUA(?:L|IS)(?: A)?|IGUA(?:L|IS) OU SUPERIOR(?:ES)? A"
+                               rf"|A PARTIR DE|>=|NAO REAGENTE\W*(?:INFERIOR A|MENOR QUE|<))\s*{_NUM_REF}")
+
+
+# "NAO REAGENTE 10 UI/L REAGENTE 10 UI/L": os sinais sumiram, mas o mesmo número dos dois lados é o corte (23/12/2026).
+_RX_ANTI_HBS_CORTE = re.compile(rf"\bNAO REAGENTE\W*{_NUM_REF}\s*(?:{_UI_POR_ML})\W*REAGENTE\W*(?=\1\b)")
+
+
+def _ler_anti_hbs(p: Parametro, norm: str, fronteiras: list[int]) -> Optional[Leitura]:
+    """O título em mUI/mL (ou UI/L, a mesma escala) e a proteção a partir de 10 escrita no laudo; sem número, o
+    "Reagente" / "Não reagente" depois do "RESULTADO". Fica a primeira ocorrência com número e faixa."""
+    melhor: Optional[Leitura] = None
+    for m in _nomes_no_texto(p.chave, norm):
+        ini = m.end()
+        bloco = _bloco(p, norm, ini, fronteiras, 700)
+        piso = _RX_ANTI_HBS_PISO.search(bloco) or _RX_ANTI_HBS_CORTE.search(bloco)
+        faixa = None
+        if piso and 1 <= _numero(piso.group(1)) <= 100:
+            faixa = FaixaLaudo(_numero(piso.group(1)), None)
+        leitura = None
+        for v in _RX_ANTI_HBS_VALOR.finditer(bloco):
+            antes = bloco[max(0, v.start() - 30):v.start()]
+            if _RX_ANTES_DA_REFERENCIA.search(antes) or (v.group(1) and _RX_ANTES_DA_REFERENCIA.search(antes.rstrip())):
+                continue
+            if v.group(1):
+                valor, texto = _sinalizado(v.group(1), v.group(2))
+            else:
+                valor, texto = _numero(v.group(2)), v.group(2)
+            leitura = Leitura(p.chave, p.nome, p.unidade, valor, texto, m.span(), (ini + v.start(), ini + v.end(2)), faixa)
+            break
+        if leitura is None:
+            r = _RX_RESULTADO.search(bloco)
+            q = _QUALITATIVO.match(bloco, r.end() + len(re.match(r"\W*", bloco[r.end():]).group(0))) if r else None
+            if q:
+                texto = _TEXTO_QUALITATIVO[q.group(1).replace("-", " ")]
+                leitura = Leitura(p.chave, p.nome, p.unidade, None, texto, m.span(), (ini + q.start(1), ini + q.end(1)),
+                                  faixa)
+        if leitura is None:
+            continue
+        if leitura.valor is not None and faixa is not None:
+            return leitura
+        melhor = melhor or leitura
+    return melhor
+
+
+# Parasita pelo gênero: o laudo escreve o achado ("Cistos de Endolimax nana", "Ovos de Ascaris lumbricoides").
+_GENEROS_PARASITA = (r"ENDOLIMAX|ENTAMOEBA|GIARDIA|IODAMOEBA|BLASTOCYSTIS|ASCARIS|TRICHURIS|ANCILOSTOM\w*|ANCYLOSTOM\w*"
+                     r"|NECATOR|STRONGYLOIDES|ENTEROBIUS|SCHISTOSOMA|TAENIA|HYMENOLEPIS|CHILOMASTIX|CRYPTOSPORIDIUM"
+                     r"|C?Y?ISOSPORA|BALANTIDIUM|DIENTAMOEBA|TRICHOMONAS|FASCIOLA")
+_RX_ACHADO_PARASITA = re.compile(rf"(?:\b(?:CISTOS?|OVOS?|LARVAS?|TROFOZOITOS?|OOCISTOS?)\s+(?:DE\s+)?)?\b(?:{_GENEROS_PARASITA})\b"
+                                 r"(?:\s+(?!SP\b|SPP\b|NEGATIV|POSITIV|AUSENTE|NAO\b|LIBERADO|NOTA\b|METODO|MATERIAL)[A-Z]{3,})?")
+_RX_ACHADO_BACTERIA = re.compile(r"\bCULTURA POSITIVA\b|(?<!NAO )\bHOUVE (?:CRESCIMENTO|DESENVOLVIMENTO) DE (?!MICRO)"
+                                 r"|\b(?:SALMONELLA|SHIGELLA|ESCHERICHIA COLI|E\.? ?COLI|CAMPYLOBACTER|YERSINIA|VIBRIO"
+                                 r"|AEROMONAS|PLESIOMONAS)\b[^.]{0,30}?\b(?:ISOLAD\w*|POSITIV[OA]|PRESENTE)\b"
+                                 r"|\bISOLAD[OA]S?\W+(?:SALMONELLA|SHIGELLA|ESCHERICHIA|E\.? ?COLI|CAMPYLOBACTER|YERSINIA)")
+# Negação ou texto de método antes do achado, na mesma frase: "NÃO FORAM OBSERVADOS", "PESQUISA DE", "INDICADOS PARA".
+_RX_NEGA_ACHADO = re.compile(r"\bNAO\b|AUSENCIA|PESQUISA|PESQUISAD|DETECTA|INDICAD|SENSIBILIDADE|VISUALIZACAO|FALSO")
+_RX_FEZES_NEGATIVO = re.compile(
+    r"\bCULTURA NEGATIVA\b|\bNEGATIV[OA]\b|\bNAO (?:HOUVE|FORAM|SE)\W+(?:\w+\W+){0,2}?(?:CRESCIMENTO|DESENVOLVIMENTO|OBSERVAD"
+    r"|ENCONTRAD|VISUALIZAD|VIST|ISOLAD|DETECTAD)\w*[^.]{0,90}|\bAUSENCIA DE (?:CRESCIMENTO|OVOS|CISTOS|PARASIT|HELMINT|PROTOZO"
+    r"|BACTERIAS?|PATOGENOS|ENTEROPATOGENOS|MICRO ?-?ORGANISMOS)[^.]{0,60}|\b(?:PROTOZOARIOS|HELMINTOS|LARVAS) AUSENTES?\b")
+# Atestado do médico: "os resultados dos exames de coprocultura e parasitológico de fezes não apresentaram nenhum dos
+# patógenos da tabela abaixo: ... Giardia lamblia ..." virava "alterado" com a lista do que não foi achado (23/12/2026).
+_RX_NENHUM_DA_LISTA = re.compile(r"\bNAO (?:APRESENT|FORAM|FOI|HOUVE|CONST)\w*\W+(?:\w+\W+){0,3}?NENHUM\w*\W+(?:DOS\W+|DAS\W+)?"
+                                 r"(?:PATOGENO|PARASIT|MICRO|AGENTE|GERME|BACTERIA|ORGANISMO)")
+# O bloco tem de ser do laboratório (a lista de exames do ASO não tem nada disso).
+_RX_CONTEXTO_LAB = re.compile(r"RESULTADO|METODO|MATERIAL|CONCLUSAO|AMOSTRA|MICRO ?-?ORGANISMO|PROTOZOARIOS|HELMINTOS"
+                              r"|REFERENCIA|ISOLADO")
+
+
+def _texto_do_achado(t: str) -> str:
+    """"CISTOS DE ENDOLIMAX NANA" → "Cistos de Endolimax nana"."""
+    palavras = t.lower().split()
+    saida = [w.capitalize() if re.fullmatch(_GENEROS_PARASITA, w.upper()) else w for w in palavras]
+    texto = " ".join(saida)
+    return texto[:1].upper() + texto[1:]
+
+
+def _achados_fezes(p: Parametro, bloco: str) -> list[re.Match]:
+    rx = _RX_ACHADO_PARASITA if p.chave == "parasitologico" else _RX_ACHADO_BACTERIA
+    out = []
+    for a in rx.finditer(bloco):
+        frase = bloco[max(0, a.start() - 60):a.start()].rsplit(".", 1)[-1]
+        if _RX_NEGA_ACHADO.search(frase):
+            continue
+        # "GIARDIA LAMBLIA NEGATIVO" (pesquisa por espécie) é negativo; "CISTOS DE ... NEGATIVO" é achado e referência.
+        if (p.chave == "parasitologico" and not re.match(r"CISTO|OVO|LARVA|TROFO|OOCISTO", a.group(0))
+                and re.match(r"\W*(?:NEGATIV|AUSENTE)", bloco[a.end():])):
+            continue
+        out.append(a)
+    return out
+
+
+def _ler_fezes(p: Parametro, norm: str, fronteiras: list[int]) -> Optional[Leitura]:
+    """Coprocultura e parasitológico: o achado escrito no laudo é alterado; sem achado, o negativo escrito. Com mais de
+    um laudo no documento, vale o alterado (liberar errado é pior que revisar)."""
+    negativo: Optional[Leitura] = None
+    for m in _nomes_no_texto(p.chave, norm):
+        ini = m.end()
+        bloco = _bloco(p, norm, ini, fronteiras, 450)
+        achados = [] if _RX_NENHUM_DA_LISTA.search(norm, max(0, m.start() - 300), ini + 200) else _achados_fezes(p, bloco)
+        if achados:
+            textos = list(dict.fromkeys(_texto_do_achado(a.group(0)) for a in achados))
+            a = achados[0]
+            return Leitura(p.chave, p.nome, p.unidade, None, "; ".join(textos[:2]), m.span(),
+                           (ini + a.start(), ini + a.end()), referencia_texto=_referencia_qualitativa(bloco))
+        if negativo is None:
+            n = _RX_FEZES_NEGATIVO.search(bloco)
+            # O contexto pode vir depois ("COPROCULTURA NEGATIVO PESQUISA DE SALMONELLA SP NEGATIVO ... MATERIAL FEZES").
+            if n and _RX_CONTEXTO_LAB.search(bloco):
+                negativo = Leitura(p.chave, p.nome, p.unidade, None, "Negativo", m.span(), (ini + n.start(), ini + n.end()),
+                                   referencia_texto=_referencia_qualitativa(bloco))
+    return negativo
+
+
+# ---------------------------------------------------------------------------
+# Indicadores biológicos da NR-7 (21/12/2026)
+# ---------------------------------------------------------------------------
+# A unidade como o laboratório imprime: g, mg, µg por g de creatinina, por L, por dL (ou 100 mL); a carboxi-hemoglobina
+# em %. O "µ" some na normalização ("100 G/G" é µg) e a barra some no OCR ("MG G DE CREATININA").
+_RX_UNIDADE_IBE = r"(?:(MC|M|U|N)?\s?G\s?/?\s?(G\b|L\b|DL\b|100\s?ML\b)(\s?(?:DE\s)?CREAT\w*)?|(%))"
+_PREFIXO_IBE = {"": 1.0, "M": 1e-3, "U": 1e-6, "MC": 1e-6, "N": 1e-9}
+_NOME_PREFIXO_IBE = {"": "g", "M": "mg", "U": "µg", "MC": "µg", "N": "ng"}
+# Indicadores medidos em µg: "G" sem prefixo neles é o µg que a normalização tirou.
+_IBE_EM_MICROGRAMA = {"ibe_ttma", "ibe_spma", "ibe_cromo", "ibe_cadmio", "ibe_chumbo", "ibe_manganes", "ibe_aluminio"}
+_RX_IBE_VALOR = re.compile(rf"(?:{_RX_SINAL}\s*)?{_NUMERO}\s*{_RX_UNIDADE_IBE}")
+_RX_IBE_SEM_NUMERO = re.compile(r"\bINDETECTAVE\w*|\bNAO DETECTA\w*|\b(?:INFERIOR|ABAIXO) (?:AO|DO) LIMITE DE (?:DETECCAO|QUANTIFICACAO)")
+# O número logo depois destas palavras é a referência, não o resultado. "Cromo urinário pós-jornada 0,39 µg/L" é o
+# resultado: só o "final de jornada (FJ)" da referência conta.
+_RX_IBE_ANTES_DA_REFERENCIA = re.compile(r"(?:REFERENCI\w*|IBE\W{0,3}[ES][EC]|\bATE|EXPOSI\w*O\b[^:]{0,40}|FINAL D[AE] JORNADA[^:]{0,20}"
+                                         r"|\(FJ\)|\(AJ\)|LIMITE[^:]{0,40}|NAO EXPOSTOS?|EPNE|MAXIMO|PERMITIDO|IBMP"
+                                         r"|\bVALOR(?:ES)?(?: DE)?|INFERIOR OU IGUAL A|A PARTIR DE|\bINF\.? A)\W*$"
+                                         # "ATE 1,5 5 G/G": o OCR repetiu o algarismo da referência.
+                                         r"|(?:\bATE|INFERIOR A|<)\s*[\d.,]+\s*$")
+# Resultado sem unidade logo depois do nome ("ACIDO HIPURICO PRE-JORNADA INFERIOR A 0,05 METODO HPLC"): a unidade é a
+# da referência.
+_RX_IBE_VALOR_SEM_UNIDADE = re.compile(rf"^\W{{0,3}}(?:(?:PRE|POS)\W?JORNADA|URINARIO|NA URINA|RESULTADO)?\W{{0,3}}"
+                                       rf"(?:{_RX_SINAL}\s*)?{_NUMERO}(?!\s*(?:[\d/%]|(?:MC|[MUN])?\s?G(?:\b|\s?/|G\b|L\b|DL\b)))")
+# Cabeçalho das colunas ("RESULTADO VALORES DE REFERENCIA 0,56 G/G"): o número logo depois é o resultado.
+_RX_IBE_CABECALHO = re.compile(r"RESULTADOS?\W+(?:VALOR(?:ES)?\W+DE\W+)?REFERENCI\w*\W*$")
+_TETO_IBE = r"(ATE|INFERIOR OU IGUAL A|INFERIOR A|INF\.? A|MENOR (?:OU IGUAL )?(?:A|QUE)|<=?|MAXIMO DE)"
+# "NR-7 0,30" e "NR-7, 2020" no caminho até o número da referência.
+# O limite de detecção do método ("sensibilidade analítica 0,12 g/L") nunca é a referência.
+_LACUNA_IBE = r"(?:NR\W?7(?:\W{1,3}\d{4})?|(?!RESULTADO|LIMITE|SENSIBILIDADE|DETEC)[^0-9<])"
+# A referência rotulada: o IBE/EE ("Valor do IBE/EE: até 1,5 g/g de creatinina", "Exposição ao xileno: até 1,5",
+# "IBE/EE, final de jornada (FJ) 1,50 g/g"), ou o "valor de referência"/"negativo"/"não expostos". O número depois de
+# "RESULTADO" nunca é a referência (layout em colunas: "VALOR DE REFERENCIA RESULTADO 5,2 MG/L NEGATIVO INFERIOR A 10").
+_RX_IBE_REFERENCIA = re.compile(
+    rf"(IBE\W{{0,3}}EE|EXPOSICAO\W+(?:A|AO|AOS|AS)\W+[A-Z-]+|EXPOSICAO OCUPACIONAL|FINAL DE JORNADA"
+    rf"|VALOR(?:\(?ES\)?)? DE REFERENCIA|REFERENCIA|NAO EXPOSTOS?|\bNEGATIVO)"
+    rf"{_LACUNA_IBE}{{0,60}}?{_TETO_IBE}?\W{{0,3}}{_NUM_REF}\s*{_RX_UNIDADE_IBE}")
+_IBE_PREFERIDA = ("IBE", "EXPOSICAO", "FINAL")
+# A referência logo depois do resultado, sem rótulo e às vezes sem unidade ("839 G/G DE CREATININA ATE 750 G/G",
+# "0,56 G/G DE CREATININA ATE 1,50 EXPOSICAO AO TOLUENO", "< 0,10 G/G IBE/EE 1,50"): a unidade é a do resultado.
+_RX_IBE_TETO_LOGO_DEPOIS = re.compile(rf"^{_LACUNA_IBE}{{0,40}}?(?:{_TETO_IBE}|(IBE\W{{0,3}}[ES][EC]))\W{{0,4}}{_NUM_REF}"
+                                      rf"(?:\s*{_RX_UNIDADE_IBE})?")
+# O agente citado na referência de outro indicador ("ACIDO DELTA AMINOLEVULINICO ... EXPOSICAO A CHUMBO E SEUS COMPOSTOS
+# INORGANICOS: INFERIOR A 10,0 MG/G") não é o nome do exame: a referência do ALA-U saía como resultado do chumbo no
+# sangue, 7 documentos desde 15/11 (22/12/2026).
+_RX_IBE_NOME_NA_REFERENCIA = re.compile(r"\bEXPOSICAO\W+(?:OCUPACIONAL\W+)?(?:A|AO|AOS|AS)\W+(?:O\W+)?$")
+# "PESSOAS EXPOSTAS A TOLUENO ... VALOR DO IBE/EE ATE 0,30 MG/G": o agente também não encerra o bloco (23/12/2026).
+_RX_EXPOSTO_AO_AGENTE = re.compile(r"\bEXPOST[AO]S?\W+(?:OCUPACIONALMENTE\W+)?(?:A|AO|AOS|AS)\W+(?:O\W+)?$"
+                                   r"|" + _RX_IBE_NOME_NA_REFERENCIA.pattern)
+# "VALOR DE REFERENCIA 4,5 MG/G IBE/SC EXPOSICAO A CHUMBO 10 MG/G": com a referência já impressa, vale ela, a mais rígida.
+# O "<" fica de fora: em "VALORES DE REFERENCIA < 0,10 MG/G CREATININA PESSOAS EXPOSTAS A TOLUENO" ele é do resultado.
+_RX_IBE_REFERENCIA_JA_LIDA = re.compile(rf"\bREFERENCIA[ :.-]*(?:ATE|(?:INFERIOR|MENOR) (?:A|QUE))?\s*{_NUM_REF}")
+_RX_NUMERO_CONSELHO = re.compile(r"\b((?:CRM|CRF|CRBM|CRBIO|COREN|CRO|CRP|RQE)\b[ ./-]{0,3}(?:[A-Z]{2}\b[ ./-]{0,3})?)(\d[\d.]{2,9})(?![\d,])")
+_RX_DECIMAL_SEPARADO = re.compile(r"\b(RESULTADO\W{1,4})(\d{1,3}), (\d{1,2})(?=\s*(?:MC?G|U?G|NG|MG|%)\b)")
+_RX_IBE_SEM_REFERENCIA = re.compile(r"NAO ESTABELECE\w* (?:VALOR|IBE)")
+
+
+def _unidade_ibe(m: re.Match, g: int, chave: str) -> tuple[str, str, bool]:
+    """(prefixo, denominador, por creatinina) dos grupos da unidade a partir de `g`; % = ("%", "%", False)."""
+    if m.group(g + 3):
+        return "%", "%", False
+    den = re.sub(r"\s", "", m.group(g + 1))
+    pre = m.group(g) or ("U" if chave in _IBE_EM_MICROGRAMA else "")
+    return pre, "DL" if den == "100ML" else den, bool(m.group(g + 2)) or den == "G"
+
+
+def _texto_unidade_ibe(pre: str, den: str, creat: bool) -> str:
+    if pre == "%":
+        return "%"
+    return f"{_NOME_PREFIXO_IBE[pre]}/{'g de creatinina' if creat or den == 'G' else den.lower()}"
+
+
+def _fator_ibe(un: tuple, un_ref: tuple) -> Optional[float]:
+    """Quanto multiplicar o resultado para ficar na unidade da referência; None quando não se comparam (g/L contra g/g
+    de creatinina). Sem prefixo num lado e µ no outro é o "µ" que a normalização tirou; contra mg, o sem prefixo é g."""
+    (pre, den, _), (pre_ref, den_ref, _) = un, un_ref
+    if {den, den_ref} == {"L", "DL"} and "%" not in (pre, pre_ref):
+        # Etanol "0,1 g/L" contra "menor que 10 mg/dL" (23/12/2026). Sem prefixo contra µ pode ser o "µ" perdido.
+        if pre != pre_ref and "" in (pre, pre_ref) and {pre, pre_ref} & {"U", "MC"}:
+            return None
+        return round(_PREFIXO_IBE[pre] / _PREFIXO_IBE[pre_ref] * (10 if den == "DL" else 0.1), 9)
+    if den != den_ref:
+        return None
+    if pre == pre_ref or "%" in (pre, pre_ref) or ("" in (pre, pre_ref) and {pre, pre_ref} & {"U", "MC"}):
+        return 1.0
+    return _PREFIXO_IBE[pre] / _PREFIXO_IBE[pre_ref]
+
+
+def _referencia_ibe(p: Parametro, bloco: str, depois: int, un: tuple) -> Optional[tuple[float, bool, tuple, bool]]:
+    """(limite, teto exclusivo, unidade, é o IBE/EE): o IBE/EE rotulado, senão o teto logo depois do resultado, senão
+    o valor de referência rotulado."""
+    def da(m: re.Match, g_teto: int, g_num: int, g_un: int, ibe: bool) -> Optional[tuple]:
+        limite = _numero(m.group(g_num))
+        if not limite > 0:
+            return None
+        teto = m.group(g_teto) or ""
+        exclusivo = bool(teto) and teto != "ATE" and "IGUAL" not in teto
+        unidade = _unidade_ibe(m, g_un, p.chave) if m.group(g_un + 1) or m.group(g_un + 3) else un
+        return limite, exclusivo, unidade, ibe
+    rotuladas = list(_RX_IBE_REFERENCIA.finditer(bloco))
+    for r in rotuladas:
+        if r.group(1).startswith(_IBE_PREFERIDA) and (achada := da(r, 2, 3, 4, True)):
+            return achada
+    if (t := _RX_IBE_TETO_LOGO_DEPOIS.search(bloco[depois:])) and (achada := da(t, 1, 3, 4, bool(t.group(2)))):
+        return achada
+    for r in rotuladas:
+        if r.start(3) >= depois - 1 or r.end() < depois - 40:
+            if (achada := da(r, 2, 3, 4, False)):
+                return achada
+    return None
+
+
+def _fim_do_bloco_ibe(p: Parametro, norm: str, ini: int, fronteiras: list[int]) -> int:
+    """O próximo exame depois do nome. A "CREATININA" da unidade ("g/g de creatinina") não encerra o bloco."""
+    rx = _RX_NOME[p.chave]
+    for f in fronteiras:
+        if f >= ini and not rx.match(norm, f) and not norm.startswith("CREATIN", f) \
+                and not (_RX_EXPOSTO_AO_AGENTE.search(norm[max(ini, f - 30):f])
+                         and not _RX_IBE_REFERENCIA_JA_LIDA.search(norm, ini, f)):
+            return min(f, ini + 900)
+    return min(len(norm), ini + 900)
+
+
+def _ler_ibe(p: Parametro, norm: str, fronteiras: list[int]) -> Optional[Leitura]:
+    """O resultado (número, "Inferior a 0,10", "Indetectável") e a referência impressa (o IBE/EE), na unidade da
+    referência. Fica a primeira ocorrência com referência."""
+    melhor: Optional[Leitura] = None
+    for m in _nomes_no_texto(p.chave, norm):
+        if _RX_IBE_NOME_NA_REFERENCIA.search(norm[max(0, m.start() - 30):m.start()]):
+            continue
+        ini = m.end()
+        bloco = norm[ini:_fim_do_bloco_ibe(p, norm, ini, fronteiras)]
+        leitura = None
+        sem_numero = _RX_IBE_SEM_NUMERO.search(bloco[:250])
+        if (s := _RX_IBE_VALOR_SEM_UNIDADE.match(bloco)) and (ref := _referencia_ibe(p, bloco, s.end(), ("", "", False))) \
+                and ref[2][1]:
+            limite, exclusivo, un_ref, ibe = ref
+            valor, texto = _sinalizado(s.group(1), s.group(2)) if s.group(1) else (_numero(s.group(2)), s.group(2))
+            ref_texto = f"{'IBE/EE: ' if ibe else ''}{'abaixo de' if exclusivo else 'até'} {_fmt(limite)} {_texto_unidade_ibe(*un_ref)}"
+            return Leitura(p.chave, p.nome, "", valor, f"{texto} {_texto_unidade_ibe(*un_ref)}", m.span(),
+                           (ini + s.start(2), ini + s.end(2)), FaixaLaudo(None, limite, teto_exclusivo=exclusivo),
+                           referencia_texto=ref_texto)
+        for v in _RX_IBE_VALOR.finditer(bloco):
+            if sem_numero and sem_numero.start() < v.start():
+                break  # "INDETECTAVEL G/G ... EXPOSICAO A XILENOS INFERIOR A 1,50": o número é a referência
+            antes = bloco[max(0, v.start() - 45):v.start()]
+            if _RX_IBE_ANTES_DA_REFERENCIA.search(antes) and not _RX_IBE_CABECALHO.search(antes):
+                continue
+            un = _unidade_ibe(v, 3, p.chave)
+            if v.group(1):
+                valor, texto = _sinalizado(v.group(1), v.group(2))
+            else:
+                valor, texto = _numero(v.group(2)), v.group(2)
+            abaixo = bool(v.group(1)) and v.group(1).startswith(_ABAIXO_DE)
+            faixa, ref_texto = None, None
+            ref = _referencia_ibe(p, bloco, v.end(), un)
+            if ref:
+                limite, exclusivo, un_ref, ibe = ref
+                ref_texto = (f"{'IBE/EE: ' if ibe else ''}{'abaixo de' if exclusivo else 'até'} {_fmt(limite)} "
+                             f"{_texto_unidade_ibe(*un_ref)}")
+                fator = _fator_ibe(un, un_ref)
+                if fator is None:
+                    # Unidades que não se comparam: o abaixo do limite do método segue normal; o número fica sem faixa.
+                    if abaixo:
+                        texto = f"Inferior a {texto[2:]}"
+                    else:
+                        ref_texto += " (unidade diferente da do resultado)"
+                        valor = valor
+                    leitura = Leitura(p.chave, p.nome, "", None if abaixo else valor,
+                                      f"{texto} {_texto_unidade_ibe(*un)}", m.span(), (ini + v.start(), ini + v.end(2)),
+                                      None, referencia_texto=ref_texto)
+                    break
+                if fator != 1.0:
+                    valor *= fator
+                    texto = f"{texto[:2] if v.group(1) else ''}{_fmt(_numero(v.group(2)) * fator)}"
+                un = un_ref
+                faixa = FaixaLaudo(None, limite, teto_exclusivo=exclusivo)
+                if abaixo and valor >= limite:
+                    # "< 1,0 g/g" contra 240 mg/g: abaixo de um número maior que o limite não diz de que lado está.
+                    faixa, ref_texto = None, f"{ref_texto} (o resultado só diz que é menor que {texto[2:]})"
+            elif _RX_IBE_SEM_REFERENCIA.search(bloco):
+                ref_texto = "A NR-7 não estabelece IBE/EE para esta amostra"
+            leitura = Leitura(p.chave, p.nome, "", valor, f"{texto} {_texto_unidade_ibe(*un)}", m.span(),
+                              (ini + v.start(), ini + v.end(2)), faixa, referencia_texto=ref_texto)
+            break
+        if leitura is None and (n := sem_numero):
+            texto = ("Indetectável" if "DETECTAVE" in n.group(0) else "Não detectado" if "NAO" in n.group(0)
+                     else "Abaixo do limite do método")
+            ref = _referencia_ibe(p, bloco, n.end(), ("", "", False))
+            ref_texto = (f"{'IBE/EE: ' if ref[3] else ''}{'abaixo de' if ref[1] else 'até'} {_fmt(ref[0])} "
+                         f"{_texto_unidade_ibe(*ref[2])}") if ref and ref[2][1] else None
+            leitura = Leitura(p.chave, p.nome, "", None, texto, m.span(), (ini + n.start(), ini + n.end()), None,
+                              referencia_texto=ref_texto)
+        if leitura is None:
+            continue
+        if leitura.faixa is not None or leitura.valor is None:
+            return leitura
+        melhor = melhor or leitura
+    return melhor
+
+
+# Tipagem sanguínea no laudo do laboratório: "GRUPO SANGUINEO ABO TIPO A FATOR RH POSITIVO", "GRUPO ABO O FATOR RH
+# POSITIVO", "TIPO SANGUINEO 0 FATOR RH POSITIVO", "GRUPO SANGUINEO B FATOR RHOD POSITIVO", "FATOR RH ANTI-D POSITIVO".
+# A letra do grupo não é o artigo da frase seguinte ("TIPO SANGUINEO A INTERPRETACAO DOS RESULTADOS").
+_PALAVRA_DEPOIS_DO_GRUPO = (r"(?!\s+(?:INTERPRETACAO|DE|DO|DA|DOS|DAS|E|QUE|PARA|SER|SEU|SUA|AMOSTRA|PACIENTE|CONCLUSAO"
+                            r"|ANALISE|EXAME)\b)")
+_RX_TIPAGEM_GRUPO = re.compile(
+    r"(?:\b(?:GRUPO|TIPO) SANGUINEO(?:\W+ABO)?|\b(?:GRUPO|SISTEMA)\W+ABO)\W+(?:(?:RESULTADO|TIPO)\W+){0,2}(AB|A|B|O|0)(?![A-Z0-9])"
+    + _PALAVRA_DEPOIS_DO_GRUPO)
+_RX_TIPAGEM_RH = re.compile(
+    r"\bFATOR\W+(?:RH ?(?:O ?D|D)?|D)\W+(?:\(?D\)?\W+)?(?:ANTI\W?D\W+)?(?:RESULTADO\W+)?(POSITIVO|NEGATIVO)\b"
+    r"|\bRH\W*(?:\(D\)|D\b)?\W*(POSITIVO|NEGATIVO)\b")
+# Opções do formulário impressas lado a lado ("FATOR RH POSITIVO NEGATIVO"): não é resultado.
+_RX_TIPAGEM_OPCOES = re.compile(r"\W+(?:POSITIVO|NEGATIVO)\b")
+_RX_TIPAGEM_D_FRACO = re.compile(r"\b(?:D FRACO|DU)\W+(?:RESULTADO\W+)?(POSITIVO|NEGATIVO)\b")
+# O laudo do laboratório (a ficha do ASO não diz nada disso).
+_RX_TIPAGEM_LAB = re.compile(r"AGLUTINA|\bMETODO\b|\bMATERIAL\b|\bEDTA\b|SANGUE TOTAL|HEMATOLOG|IMUNO ?HEMATO|\bANTI\W?D\b"
+                             r"|MONOCLONA|\bGEL\b")
+
+
+# Grupo e fator juntos depois do título ("GRUPO SANGUINEO E FATOR RH B- NEGATIVO", "... RH 0 POSITIVO").
+_RX_TIPAGEM_JUNTOS = re.compile(r"\b(?:GRUPO|TIPAGEM) SANGUINE[OA]\W+(?:ABO\W+)?E\W+(?:FATOR\W+)?RH\W+(AB|A|B|O|0)\W{0,3}"
+                                r"(POSITIVO|NEGATIVO)\b"
+                                # Colunas trocadas pelo OCR: "METODO SISTEMA O AGLUTINACAO ABO FATOR POSITIVO RH".
+                                r"|\bSISTEMA\W+(AB|A|B|O|0)\W+AGLUTINACAO\W+ABO\W+FATOR\W+(POSITIVO|NEGATIVO)\W+RH\b")
+# A letra logo antes do fator: "RESULTADO O FATOR RH D RESULTADO POSITIVO", "RESULTADO ABO A FATOR RH", "GRUPO O FATOR RH".
+_RX_TIPAGEM_GRUPO_ANTES_DO_RH = re.compile(r"(?:\bRESULTADO(?:\W+ABO)?|\bGRUPO)\W+(AB|A|B|O|0)(?=\W+FATOR\W+RH\b)")
+# Título e, mais adiante na mesma seção, "RESULTADO A" / "RESULTADO POSITIVO" (método e material no meio).
+_RX_TIPAGEM_TITULO_GRUPO = re.compile(r"\b(?:GRUPO|TIPO) SANGUINEO\b|\b(?:GRUPO|SISTEMA)\W+ABO\b")
+_RX_TIPAGEM_TITULO_RH = re.compile(r"\bFATOR\W+RH\b")
+_RX_RESULTADO_GRUPO = re.compile(r"\bRESULTADO\W+(AB|A|B|O|0)(?![A-Z0-9])" + _PALAVRA_DEPOIS_DO_GRUPO)
+_RX_RESULTADO_RH = re.compile(r"\bRESULTADO\W+(POSITIVO|NEGATIVO)\b")
+
+
+def _ler_tipagem(p: Parametro, norm: str, fronteiras: list[int]) -> Optional[Leitura]:
+    """O grupo ABO e o fator Rh do laudo do laboratório ("A Positivo"). O fator vem até 250 caracteres depois do grupo
+    (ou 150 antes); Rh negativo leva junto o D fraco, quando o laudo traz o resultado dele."""
+    def do_laboratorio(a: int, b: int) -> bool:
+        return bool(_RX_TIPAGEM_LAB.search(norm, max(0, a - 250), min(len(norm), b + 250)))
+
+    def depois_do_titulo(titulo: re.Pattern, resultado: re.Pattern) -> list[tuple[int, int, str]]:
+        achados = []
+        for t in titulo.finditer(norm):
+            r = resultado.search(norm, t.end(), min(len(norm), t.end() + 180))
+            if r and not _RX_TIPAGEM_OPCOES.match(norm, r.end()):
+                achados.append((r.start(1), r.end(1), r.group(1)))
+        return achados
+
+    def leitura(inicio: int, valor_em: tuple[int, int], texto: str) -> Leitura:
+        return Leitura(p.chave, p.nome, p.unidade, None, texto, (inicio, inicio + 1), valor_em,
+                       referencia_texto="Sem faixa de normalidade")
+
+    def com_d_fraco(rh: str, fim: int) -> str:
+        rh = rh.capitalize()
+        if rh == "Negativo" and (d := _RX_TIPAGEM_D_FRACO.search(norm[fim:fim + 150])):
+            rh += f" (D fraco {d.group(1).lower()})"
+        return rh
+
+    for j in _RX_TIPAGEM_JUNTOS.finditer(norm):
+        if do_laboratorio(j.start(), j.end()):
+            letra, rh = (j.group(1), j.group(2)) if j.group(1) else (j.group(3), j.group(4))
+            return leitura(j.start(), (j.start(), j.end()), f"{letra.replace('0', 'O')} {com_d_fraco(rh, j.end())}")
+    grupos = [(g.start(1), g.end(1), g.group(1))
+              for rx in (_RX_TIPAGEM_GRUPO, _RX_TIPAGEM_GRUPO_ANTES_DO_RH) for g in rx.finditer(norm)]
+    grupos = sorted(set(grupos + depois_do_titulo(_RX_TIPAGEM_TITULO_GRUPO, _RX_RESULTADO_GRUPO)))
+    grupos = [g for g in grupos if do_laboratorio(g[0], g[1])]
+    fatores = [(r.start(1) if r.group(1) else r.start(2), r.end(), r.group(1) or r.group(2))
+               for r in _RX_TIPAGEM_RH.finditer(norm) if not _RX_TIPAGEM_OPCOES.match(norm, r.end())]
+    fatores = sorted(set(fatores + depois_do_titulo(_RX_TIPAGEM_TITULO_RH, _RX_RESULTADO_RH)))
+    for a, b, rh in fatores:
+        if not do_laboratorio(a, b):
+            continue
+        grupo = next((g for g in reversed(grupos) if a - 250 <= g[1] <= a), None) or next(
+            (g for g in grupos if b <= g[0] <= b + 150), None)
+        rh = com_d_fraco(rh, b)
+        texto = f"{grupo[2].replace('0', 'O')} {rh}" if grupo else f"Rh {rh.lower()}"
+        return leitura(min(a, grupo[0]) if grupo else a, (a, b), texto)
+    if grupos:
+        a, b, letra = grupos[0]
+        return leitura(a, (a, b), f"Grupo {letra.replace('0', 'O')}")
+    return None
+
+
+_LEITORES = {"anti_hbs": _ler_anti_hbs, "fezes": _ler_fezes, "ibe": _ler_ibe, "tipagem": _ler_tipagem}
 
 
 # Resultado escrito na linha do teste: "Teste de Romberg negativo.", "ROMBERG- NEGATIVO", "Observações da Ficha Médica:
@@ -2115,6 +3028,27 @@ def _situacao_da_linha(texto: str) -> str:
     return SEM_REFERENCIA
 
 
+def _percentual_com_digito_a_mais(leituras: dict[str, Leitura], total: float) -> dict[str, Leitura]:
+    """"MONOCITOS 18% 256 /MM3" num laudo de 3.200 leucócitos que diz 8%: o OCR pôs um dígito na frente, e o monócito saía
+    "acima" (23/12/2026). Só com três provas juntas: os percentuais passam de 100, a contagem dá o outro número, que é o
+    final do lido, e com ele a soma fecha em 100."""
+    saida = dict(leituras)
+    nomes = [n for n in ("bastonetes", "segmentados", "eosinofilos", "basofilos", "linfocitos", "monocitos")
+             if n in saida and saida[n].valor is not None]
+    soma = sum(saida[n].valor for n in nomes)
+    if len(nomes) < 5 or soma < 103:
+        return saida
+    for nome in nomes:
+        pct, ab = saida[nome], saida.get(f"{nome}_abs")
+        if ab is None or ab.valor is None or not re.fullmatch(r"\d{2}(?:[.,]\d+)?", pct.valor_texto):
+            continue
+        certo = _numero(pct.valor_texto[1:])
+        if abs(ab.valor * 100 / total - certo) <= 0.6 and abs(soma - pct.valor + certo - 100) <= 1:
+            saida[nome] = replace(pct, valor=certo, valor_texto=pct.valor_texto[1:])
+            break
+    return saida
+
+
 def _diferencial_coerente(leituras: dict[str, Leitura]) -> dict[str, Leitura]:
     """O absoluto do leucograma tem de bater com percentual × leucócitos (10/12/2026). O OCR perde o começo do número
     ("Segmentados 61% 291 /mm³" no laudo que diz 4.291, com 7.035 leucócitos), e o 291 aparecia "abaixo" de 2.475.
@@ -2123,7 +3057,7 @@ def _diferencial_coerente(leituras: dict[str, Leitura]) -> dict[str, Leitura]:
     total = leituras.get("leucocitos")
     if total is None or not total.valor:
         return leituras
-    saida = dict(leituras)
+    saida = _percentual_com_digito_a_mais(leituras, total.valor)
     for nome in ("bastonetes", "segmentados", "neutrofilos", "eosinofilos", "basofilos", "linfocitos", "monocitos"):
         pct, ab = saida.get(nome), saida.get(f"{nome}_abs")
         if pct is None or ab is None or pct.valor is None or ab.valor is None or not (0 < pct.valor <= 100):
@@ -2493,7 +3427,9 @@ def texto_referencia(leitura: Optional[Leitura], chave: str) -> str:
     if leitura is not None and leitura.faixas_por_sexo and leitura.faixa is not None:
         homem, mulher = leitura.faixas_por_sexo
         return f"Homens: {texto_faixa(chave, homem)} · Mulheres: {texto_faixa(chave, mulher)}"
-    if leitura is not None and leitura.referencia_texto and (PARAMETROS[chave].qualitativo or leitura.faixa is None):
+    if leitura is not None and leitura.referencia_texto and (PARAMETROS[chave].qualitativo or leitura.faixa is None
+                                                              or chave == "ldl"
+                                                              or PARAMETROS[chave].leitor == "ibe"):
         # Também o LDL com a meta por risco no lugar da faixa (`_metas_ldl_por_risco`).
         return leitura.referencia_texto
     return texto_faixa(chave, leitura.faixa if leitura else None)
@@ -2517,10 +3453,14 @@ def classificar(leitura: Leitura) -> str:
     if leitura.situacao_corrigida:
         return leitura.situacao_corrigida
     p = PARAMETROS[leitura.chave]
+    if p.sempre_normal:
+        return NORMAL
     if p.linha:
         return _situacao_da_linha(leitura.valor_texto)
     if p.qualitativo:
         return NORMAL if leitura.valor_texto.startswith(_QUALITATIVO_NORMAL) else ALTERADO
+    if leitura.valor is None and p.normal_sem_numero:
+        return NORMAL if leitura.valor_texto.startswith(p.normal_sem_numero) else ALTERADO
     if leitura.faixas_por_sexo:
         homem, mulher = (classificar(replace(leitura, faixa=f, faixas_por_sexo=None)) for f in leitura.faixas_por_sexo)
         return homem if homem == mulher else DEPENDE_SEXO

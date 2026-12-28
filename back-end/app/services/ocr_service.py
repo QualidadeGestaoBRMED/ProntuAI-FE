@@ -1,3 +1,4 @@
+import hashlib
 import os
 import asyncio
 import time
@@ -1599,7 +1600,11 @@ def _get_ocr_semaphore() -> asyncio.Semaphore | None:
         return semaphore
 
 
-async def _ocr_pipeline_impl(file, salvar_markdown=True, progress_hook: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+async def _ocr_pipeline_impl(
+    file,
+    salvar_markdown=True,
+    progress_hook: Optional[Callable[[str], None]] = None,
+) -> Dict[str, Any]:
     """
     Pipeline completo: processa arquivo, extrai info, aplica fallbacks, salva markdown.
 
@@ -1723,12 +1728,13 @@ async def _ocr_pipeline_impl(file, salvar_markdown=True, progress_hook: Optional
 
     # Salvar markdown
     caminho_md = None
-    if salvar_markdown:
+    # O texto inteiro do prontuário em arquivo: só para depuração, e nunca com o nome do PDF.
+    if salvar_markdown and settings.SALVAR_ARQUIVOS_DE_DEPURACAO:
         os.makedirs("ocr_resultados", exist_ok=True)
         from datetime import datetime
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        base_nome = os.path.splitext(file.filename)[0]
-        caminho_md = f"ocr_resultados/ocr_{base_nome}_{timestamp}.md"
+        resumo = hashlib.sha256((file.filename or "").encode("utf-8")).hexdigest()[:8]
+        caminho_md = f"ocr_resultados/ocr_{resumo}_{timestamp}.md"
         with open(caminho_md, "w", encoding="utf-8") as f:
             f.write(markdown)
         logger.info(f"[OCR] Markdown salvo em: {caminho_md}")
@@ -1800,15 +1806,20 @@ async def _ocr_pipeline_impl(file, salvar_markdown=True, progress_hook: Optional
     return info
 
 
-async def ocr_pipeline(file, salvar_markdown=True, progress_hook: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+async def ocr_pipeline(
+    file,
+    salvar_markdown=True,
+    progress_hook: Optional[Callable[[str], None]] = None,
+) -> Dict[str, Any]:
     """
     Wrapper com limite de concorrência para OCR.
     """
     semaphore = _get_ocr_semaphore()
+    argumentos = dict(salvar_markdown=salvar_markdown, progress_hook=progress_hook)
     if semaphore is None:
-        return await _ocr_pipeline_impl(file, salvar_markdown=salvar_markdown, progress_hook=progress_hook)
+        return await _ocr_pipeline_impl(file, **argumentos)
     async with semaphore:
-        return await _ocr_pipeline_impl(file, salvar_markdown=salvar_markdown, progress_hook=progress_hook)
+        return await _ocr_pipeline_impl(file, **argumentos)
 
 def extrair_todos_cpfs_regex(markdown: str, exclude_cpf: Optional[str] = None) -> List[str]:
     """Todos os CPFs válidos do texto, na ordem em que aparecem.

@@ -42,16 +42,16 @@ export type TabelaComparacaoItem = {
   status: "encontrado" | "faltante" | "parcialmente_encontrado" | "extra_no_ocr"
   justificativa: string
   /**
-   * Só em exame de laboratório "encontrado". "so_lista": o nome só aparece na
-   * lista de procedimentos do ASO, sem resultado no PDF. Documento antigo não
-   * traz o campo.
+   * Só em exame de laboratório "encontrado". "so_lista" só vem em documento
+   * gravado até 23/12/2026: o nome só aparecia na lista do ASO, sem resultado no
+   * PDF. A tela o mostra como "Não encontrado"; o envio novo já chega "faltante".
    */
   evidencia?: "so_lista" | "com_resultado"
   /** Linha do documento de onde o nome do exame foi lido (até 160 caracteres). */
   linha_origem?: string
   /**
-   * No item "so_lista", a justificativa original da comparação ("foi encontrado
-   * na lista…"), guardada quando `justificativa` passa a explicar o "só na lista".
+   * No item "so_lista" de documento antigo, a justificativa original da
+   * comparação, que volta quando o valor do exame foi lido no laudo.
    */
   justificativa_comparacao?: string
   /**
@@ -242,11 +242,16 @@ export interface DocumentProcessingResult {
   }
   tabela_comparacao?: TabelaComparacaoItem[]
   analysis_details?: AnalysisDetails
+  /** O motivo da IA em texto (`mensagem` da validação). */
+  decisao_final?: string
   validation_result?: {
     exames_faltantes: string[]
     exames_extras: string[]
     // Laudo de outra pessoa no documento: rejeitado pela IA sem exame faltante.
     outra_pessoa?: boolean
+    // Coleta 180 dias ou mais antes do ASO, e sinais vitais impossíveis na ficha: também rejeitam sem faltante.
+    data_antiga?: boolean
+    sinais_vitais?: unknown
     analysis?: string
     similarity_scores?: Record<string, number>
   }

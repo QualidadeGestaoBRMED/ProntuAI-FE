@@ -29,6 +29,7 @@ from app.services import drive_service
 from app.services.review_timing import sanitizar_review_timing
 from app.services.conduta import fila_aprovacao as fila_conduta
 from app.services.conduta import alteracao as alteracao_medico
+import asyncio
 import logging
 import time
 import json
@@ -381,7 +382,7 @@ def _attach_clinic_names(documents: list[Document]) -> None:
 
 
 @router.get("/paged", response_model=PaginatedDocumentsResponse)
-async def list_documents_paged(
+def list_documents_paged(
     current_user: User = Depends(require_document_reader),
     queue: DocumentQueue | None = Query(None, description="Fila para otimizar a consulta"),
     compact: bool = Query(True, description="Remove campos pesados do payload para melhorar performance"),
@@ -778,7 +779,7 @@ async def envios_anteriores(
 async def reenvios_por_clinica(
     dias: int = Query(30, ge=1, le=180),
     current_user: User = Depends(
-        require_roles([UserRole.ADMIN, UserRole.MANAGER, UserRole.CHECKER, UserRole.CURATOR])
+        require_roles([UserRole.ADMIN, UserRole.MANAGER, UserRole.CHECKER, UserRole.CURATOR, UserRole.AUDITOR])
     ),
 ):
     """
@@ -792,7 +793,7 @@ async def reenvios_por_clinica(
 
 
 @router.get("/{document_id}/envios")
-async def envios_do_colaborador(document_id: str, current_user: User = Depends(require_document_reader)):
+def envios_do_colaborador(document_id: str, current_user: User = Depends(require_document_reader)):
     """
     Os envios do mesmo colaborador ligados a este documento — o original de que
     ele é reenvio, os reenvios, os complementos e os outros envios do mesmo
@@ -805,9 +806,7 @@ async def envios_do_colaborador(document_id: str, current_user: User = Depends(r
     document = user_db.get_document_by_id(document_id)
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento não encontrado")
-    restrito = not current_user.tem_papel(
-        UserRole.ADMIN, UserRole.MANAGER, UserRole.CHECKER, UserRole.CURATOR, UserRole.MEDICO
-    )
+    restrito = not current_user.tem_papel(*GLOBAL_READ_ROLES)
     if restrito and (not current_user.clinic_id or document.clinic_id != current_user.clinic_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Você não tem permissão para acessar este documento")
     envios = user_db.envios_relacionados(document_id)
@@ -987,7 +986,8 @@ async def update_document(
     document_id: str,
     payload: DocumentUpdate,
     background_tasks: BackgroundTasks,
-    current_user: User = Depends(require_checker)
+    current_user: User = Depends(require_checker),
+    request: Request = None,
 ):
     """
     Atualiza status de validação e dados do documento.
@@ -1076,6 +1076,19 @@ async def update_document(
         review_timing = (
             sanitizar_review_timing(payload.review_timing, document_id) if e_decisao else None
         )
+        # Conferência das páginas de outra pessoa antes de aprovar (21/12/2026). Vai para a trilha pelo
+        # `request.state.audit` (o `set_audit_context` lá embaixo não chega ao middleware); só `metadata`, para a
+        # ação continuar a de sempre (`patch:/v1/documents/...`) nas consultas que já existem.
+        if request is not None and e_decisao and payload.validation_status == "validated" and payload.conferencia_divergencias:
+            # Mescla com o que já estiver lá (mesma convenção de `app/core/auth.py`), sem apagar outra anotação.
+            estado = getattr(request.state, "audit", None) or {}
+            request.state.audit = {
+                **estado,
+                "metadata": {
+                    **(estado.get("metadata") or {}),
+                    "conferencia_divergencias": [c.model_dump() for c in payload.conferencia_divergencias],
+                },
+            }
         # Motivos estruturados só valem para documento que termina rejeitado.
         # Quem volta atrás e aprova leva junto os códigos da rejeição anterior —
         # senão a contagem por motivo somaria documento que hoje está aprovado.

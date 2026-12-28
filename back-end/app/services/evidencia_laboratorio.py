@@ -15,9 +15,11 @@ APAGAR as datas da janela, e devolve:
   "so_lista"       o nome aparece, mas nenhuma ocorrência tem resultado;
   None             o nome nem aparece no texto: a regra não opina.
 
-É só um selo. Não muda status, faltantes nem validation_status: o chamador grava
-a evidência no item e limita a confiança. Não chama API e não envia dado a
-ninguém; roda sobre o markdown local.
+O exame pedido que fica "so_lista" vira faltante ("Não encontrado" na tela), e o que
+o BRNET nem pediu sai da comparação: ver `resolver_so_lista` e
+`laudo_evidencia.tirar_nao_pedidos_sem_laudo`. Até 23/12/2026 era só um
+selo ("Só na lista do ASO"), que avisava o revisor sem mudar a decisão. Não chama API e
+não envia dado a ninguém; roda sobre o markdown local.
 
 Medido por replay no texto gravado da cópia de produção de 22/10/2026, contra o
 modal de feedback: pega 7 de 7 exames de laboratório que o revisor marcou "Não
@@ -40,10 +42,10 @@ HABILITADA = os.getenv("EVIDENCIA_LABORATORIO", "true").strip().lower() not in (
 
 SO_LISTA = "so_lista"
 COM_RESULTADO = "com_resultado"
-# Justificativa do item "so_lista", no lugar da frase da comparação.
+# Justificativa do exame pedido que só está na lista, no lugar da frase da comparação.
 JUSTIFICATIVA_SO_LISTA = (
-    "O nome do exame só aparece na lista de procedimentos do ASO; nenhum resultado "
-    "foi encontrado no PDF. Confira se o laudo foi anexado."
+    "O nome do exame só aparece na lista de procedimentos do ASO ou da guia; nenhum "
+    "resultado foi encontrado no PDF."
 )
 
 # Caracteres do texto normalizado olhados depois de cada ocorrência do nome. O
@@ -73,18 +75,23 @@ _DATA = re.compile(r"\b\d{1,2}/\d{1,2}/\d{2,4}\b|\b\d{1,2}/\d{2,4}\b")
 # O texto normalizado só tem A-Z, 0-9, "/" e espaço. O "%" vira a palavra PCT em
 # `normalizar`, senão o "5,6%" da hemoglobina glicada não seria resultado.
 _RESULTADO = re.compile(
-    r"RESULTADO\s+\d|VALOR(ES)? DE REFERENCIA"
+    r"RESULTADO\s+\d|VALOR(ES)? DE REFERENCIA|\bINDETECTAVEL\b|\bNAO DETECTAD[AO]\b"
     r"|\d+([.,]\d+)?\s*(MILHOES|MIL/MM3|/MM3|/UL|UI/ML|UI ML|MUI/L|UUI/ML|PUI/ML|UI|MG/DL|MG DL"
-    r"|G/DL|G DL|U/L|U L|UI/L|MUI|NG/ML|NG ML|UG/DL|UG DL|%|MM3|MIL|MMOL|MEQ|PG|FL|UG/G|MG/G|PCT)\b"
+    r"|G/DL|G DL|U/L|U L|UI/L|MUI|NG/ML|NG ML|UG/DL|UG DL|%|MM3|MIL|MMOL|MEQ|PG|FL|UG/G|MG/G|PCT"
+    r"|MG/L|UG/L|MCG/(?:L|G|DL)|MICROUI/ML)\b"
 )
+
+# Laudo liberado antes do resultado: o que vem depois é do exame seguinte (22/12/2026).
+_EM_ANDAMENTO = re.compile(r"\bEM ANDAMENTO\b.*")
 
 _CPF = re.compile(r"(?<!\d)\d{3}\.?\d{3}\.?\d{3}-?\d{2}(?!\d)")
 
 
 def normalizar(texto: str) -> str:
     """Sem acento, maiúsculo, só A-Z, 0-9 e "/" (para as unidades), espaço simples.
-    O "%" vira " PCT " para continuar contando como unidade."""
-    texto = unicodedata.normalize("NFKD", texto or "").encode("ascii", "ignore").decode().upper()
+    O "%" vira " PCT " e o "µ" vira "U" ("224 µg/g") para continuarem contando como unidade."""
+    texto = re.sub("[\u00b5\u03bc]", "u", texto or "")
+    texto = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode().upper()
     texto = texto.replace("%", " PCT ")
     return re.sub(r"[^A-Z0-9/]+", " ", texto).strip()
 
@@ -182,7 +189,7 @@ def avaliar(
     if not ocorrencias:
         return None, None
     for m in ocorrencias:
-        janela = _DATA.sub(" ", doc.texto[m.end():m.end() + JANELA_RESULTADO])
+        janela = _EM_ANDAMENTO.sub(" ", _DATA.sub(" ", doc.texto[m.end():m.end() + JANELA_RESULTADO]))
         if _RESULTADO.search(janela):
             return COM_RESULTADO, mascarar_linha(doc.linha_em(m.start()))
     return SO_LISTA, mascarar_linha(doc.linha_em(ocorrencias[0].start()))
@@ -223,16 +230,65 @@ def anotar_comparativo(
             item["linha_origem"] = linha
             if evidencia == SO_LISTA:
                 so_lista.append(exame)
-                # A justificativa da comparação dizia "foi encontrado", o que
-                # contradiz o que a tela mostra. A frase dela fica guardada à
-                # parte, uma vez só, para a anotação poder rodar de novo.
-                item.setdefault("justificativa_comparacao", item.get("justificativa"))
-                item["justificativa"] = JUSTIFICATIVA_SO_LISTA
         else:
             linha = linha_de_origem(doc, termos)
             if linha is not None:
                 item["linha_origem"] = linha
     return so_lista
+
+
+def reconhecer_pelo_valor_lido(comparativo: list[dict[str, Any]], markdown: str) -> list[str]:
+    """
+    Troca o "so_lista" por "com_resultado" no exame com o valor lido no laudo pelo leitor da coluna Normalidade. Devolve os
+    exames. Roda depois de `anotar_comparativo`.
+
+    O laudo imprime o analito com um nome que a busca não conhece ("Hormônio Tireoestimulante" / "1,11" / "Ultrassensível
+    (TSH)"): era o caso de 436 de 829 exames "so_lista" de 01/11 a 22/12/2026; dos 33 que o revisor marcou como
+    ausentes, só 1 sai daqui, e o laudo dele está no PDF. Exame de vários parâmetros precisa de um terço deles: um "Eritrócitos" solto é da urina, não o hemograma.
+    """
+    pendentes = [i for i in comparativo if i.get("evidencia") == SO_LISTA and i.get("exame")]
+    if not pendentes:
+        return []
+    # Import aqui: o leitor de laboratório é pesado e só entra quando algum exame ficou só na lista.
+    from app.services import normalidade_exames
+
+    lidos = set()
+    for item in normalidade_exames.avaliar_documento(markdown or "", pendentes):
+        com_valor = sum(1 for p in item["parametros"] if p["situacao"] != normalidade_exames.SEM_RESULTADO)
+        if com_valor and com_valor * 3 >= len(item["parametros"]):
+            lidos.add(item["exame"])
+    for item in pendentes:
+        if item["exame"] in lidos:
+            item["evidencia"] = COM_RESULTADO
+    return sorted(lidos)
+
+
+def resolver_so_lista(
+    comparativo: list[dict[str, Any]],
+    prova_pelo_conteudo: Callable[[str], Optional[str]] = lambda _exame: None,
+) -> list[str]:
+    """
+    Vira faltante, no lugar, o exame que ficou "so_lista", como na exigência de laudo (`laudo_evidencia`). Devolve os
+    exames. Roda depois de `anotar_comparativo` e `reconhecer_pelo_valor_lido`; o que o BRNET não pediu já saiu em
+    `laudo_evidencia.tirar_nao_pedidos_sem_laudo`.
+
+    `prova_pelo_conteudo` é a mesma prova que recupera faltante pelo catálogo: com ela, o exame segue encontrado.
+    """
+    faltantes: list[str] = []
+    for item in comparativo:
+        if item.get("evidencia") != SO_LISTA:
+            continue
+        exame = item["exame"]
+        if prova_pelo_conteudo(exame):
+            item["evidencia"] = COM_RESULTADO
+            continue
+        item.pop("evidencia")
+        item.pop("linha_origem", None)
+        item["status"] = "faltante"
+        item["justificativa"] = JUSTIFICATIVA_SO_LISTA
+        item["ajuste"] = {"regra": "exigir_laudo", "tipo": "LABORATORIO", "antes": "encontrado"}
+        faltantes.append(exame)
+    return faltantes
 
 
 def descartar_extras_do_mesmo_resultado(

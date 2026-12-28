@@ -43,9 +43,6 @@ MAX_SIMILARITY_TERM_LENGTH = 180
 # como alta — o documento continua seguindo o fluxo normal, só deixa de parecer
 # certo. Ver `_paginas_insuficientes`.
 TETO_CONFIANCA_POUCAS_PAGINAS = 70
-# Teto da confiança quando algum exame de laboratório dado como encontrado só
-# aparece na lista do ASO, sem resultado perto do nome. Ver `evidencia_laboratorio`.
-TETO_CONFIANCA_SO_LISTA = 70
 MAX_SIMILARS_PER_ENTRY = 40
 
 
@@ -451,6 +448,20 @@ def _rejeitar_com_motivo(resultado_validacao: dict, motivo: str) -> None:
         mensagem = (resultado_validacao.get("mensagem") or "").strip()
         resultado_validacao["mensagem"] = f"{mensagem} {motivo}".strip()
     resultado_validacao["status_liberado"] = False
+
+
+def _refazer_veredito(resultado_validacao: dict) -> None:
+    """Faltantes, presentes, liberação e mensagem a partir do comparativo já ajustado."""
+    comparativo = resultado_validacao.get("exames_comparativo", [])
+    faltantes = [e["exame"] for e in comparativo if e.get("status") == "faltante"]
+    resultado_validacao["exames_faltantes"] = faltantes
+    resultado_validacao["exames_presentes"] = [e["exame"] for e in comparativo if e.get("status") == "encontrado"]
+    resultado_validacao["status_liberado"] = not faltantes
+    resultado_validacao["mensagem"] = (
+        f"Faltam exames obrigatórios: {', '.join(faltantes)}"
+        if faltantes
+        else "Todos os exames obrigatórios foram enviados. Liberação concedida."
+    )
 
 
 KIT_VIX_FALTANTE = "KIT VIX (ASO VIXPAR E FICHA CLÍNICA)"
@@ -1070,7 +1081,7 @@ async def _processar_documento_completo_impl(
     _log_event(
         "workflow_start",
         run_id=run_id,
-        filename=arquivo.filename,
+        filename=mask_filename(arquivo.filename),
         content_type=getattr(arquivo, "content_type", None),
         exames_obrigatorios=exames_obrigatorios,
         exames_obrigatorios_count=len(exames_obrigatorios or []),
@@ -1101,7 +1112,7 @@ async def _processar_documento_completo_impl(
 
     ocr_resultado = await ocr_service.ocr_pipeline(
         arquivo,
-        progress_hook=ocr_progress_hook
+        progress_hook=ocr_progress_hook,
     )
     logger.info(f"[WORKFLOW] OCR concluído em {time.perf_counter() - t_ocr:.2f}s")
     await send_progress(30, "ocr", f"OCR concluído. {len(ocr_resultado.get('exames', []))} exames encontrados")
@@ -1288,8 +1299,15 @@ async def _processar_documento_completo_impl(
             await send_progress(45, "brmed", "Falha na consulta de exames obrigatórios.")
     # Se nenhum CPF funcionou, retornar erro ou resultado parcial
     if not brmed_resultado or "erro" in brmed_resultado:
-        logger.error("[WORKFLOW] Não foi possível consultar exames obrigatórios na fonte configurada.")
         is_no_open_exam_order = _is_no_open_exam_order_error(brmed_resultado)
+        # Sem pedido em aberto ou dado do documento inválido é desfecho de negócio (o documento segue para a
+        # revisão), não falha do sistema: WARNING. ERROR fica para a falha técnica (STC-1368).
+        if isinstance(brmed_resultado, dict) and brmed_resultado.get("error_type") == "semantic":
+            logger.warning("[WORKFLOW] Exames obrigatórios não obtidos: %s (HTTP %s).",
+                           "sem expedição em aberto" if is_no_open_exam_order else "dado de consulta inválido",
+                           brmed_resultado.get("http_status"))
+        else:
+            logger.error("[WORKFLOW] Não foi possível consultar exames obrigatórios na fonte configurada.")
         business_error = None
         if is_no_open_exam_order:
             business_error = {
@@ -1357,6 +1375,7 @@ async def _processar_documento_completo_impl(
             # Posição das linhas no PDF. Sai daqui antes de gravar o payload:
             # ver `layout_ocr.separar`.
             layout_ocr.CHAVE_RESULTADO: ocr_resultado.get("layout"),
+            # A ordem aplicada às páginas (envio da clínica, staging): o arquivo guardado é regravado nela.
             "status": "error",
             "cpf": cpf_fallback,
             "cpf_processado": cpf_fallback,
@@ -1438,6 +1457,24 @@ async def _processar_documento_completo_impl(
     )
     logger.info(f"[WORKFLOW] Validação concluída em {time.perf_counter() - t_validacao:.2f}s")
 
+    # Exame que o BRNET não pediu só fica na tabela, como extra, se estiver de fato no
+    # PDF; o que o documento apenas cita na lista do ASO sai (23/12/2026).
+    if not resultado_validacao.get("erro") and evidencia_laboratorio.HABILITADA:
+        try:
+            tirados = laudo_evidencia.tirar_nao_pedidos_sem_laudo(
+                resultado_validacao.get("exames_comparativo", []),
+                markdown_content or "",
+                _normalizar_busca,
+                lambda exame: validacao_service.foi_pedido(exame, exames_brnet),
+                exam_catalog_source.sinonimos_de,
+            )
+            _refazer_veredito(resultado_validacao)
+            if tirados:
+                _log_event("nao_pedidos_so_citados", run_id=run_id, exames=tirados)
+        except Exception as e:
+            # Só limpa a tabela: falha aqui não pode derrubar a validação.
+            logger.warning(f"[WORKFLOW] Exames não pedidos falhou: {type(e).__name__}: {e}")
+
     # Corrige o veredito pelo conteúdo do laudo, sobre o markdown local. Fica depois
     # da comparação para que nenhuma chamada nova à OpenAI seja feita.
     if not resultado_validacao.get("erro") and (
@@ -1452,42 +1489,36 @@ async def _processar_documento_completo_impl(
             exigir_laudo=settings.LAUDO_EXIGIR_EVIDENCIA,
         )
         if mudancas_laudo:
-            faltantes_laudo = [e["exame"] for e in comparativo_laudo if e.get("status") == "faltante"]
-            resultado_validacao["exames_faltantes"] = faltantes_laudo
-            resultado_validacao["exames_presentes"] = [e["exame"] for e in comparativo_laudo if e.get("status") == "encontrado"]
-            resultado_validacao["status_liberado"] = not faltantes_laudo
-            resultado_validacao["mensagem"] = (
-                f"Faltam exames obrigatórios: {', '.join(faltantes_laudo)}"
-                if faltantes_laudo
-                else "Todos os exames obrigatórios foram enviados. Liberação concedida."
-            )
+            _refazer_veredito(resultado_validacao)
             _log_event("laudo_evidencia", run_id=run_id, mudancas=mudancas_laudo)
 
-    # Selo de evidência por exame encontrado: laboratório cujo nome só está na lista
-    # do ASO, sem resultado perto, sai "so_lista". NÃO muda status, faltantes nem
-    # validation_status — só grava no item e limita a confiança mais abaixo.
-    exames_so_lista: list[str] = []
+    # Laboratório cujo nome só está na lista do ASO, sem resultado no PDF: o exame
+    # pedido vira faltante (23/12/2026). O não pedido já saiu acima.
     if not resultado_validacao.get("erro") and evidencia_laboratorio.HABILITADA:
+        comparativo_lab = resultado_validacao.get("exames_comparativo", [])
+        markdown_busca = f" {_normalizar_busca(markdown_content or '')} "
         try:
-            exames_so_lista = evidencia_laboratorio.anotar_comparativo(
-                resultado_validacao.get("exames_comparativo", []),
-                markdown_content or "",
-                exam_catalog_source.sinonimos_de,
+            so_lista = evidencia_laboratorio.anotar_comparativo(
+                comparativo_lab, markdown_content or "", exam_catalog_source.sinonimos_de
             )
+            if so_lista:
+                evidencia_laboratorio.reconhecer_pelo_valor_lido(comparativo_lab, markdown_content or "")
+                faltantes_lab = evidencia_laboratorio.resolver_so_lista(
+                    comparativo_lab,
+                    lambda exame: laudo_evidencia.evidencia_de_faltante(_normalizar_busca(exame), markdown_busca),
+                )
+                if faltantes_lab:
+                    _refazer_veredito(resultado_validacao)
+                    # Só nomes de exame: a linha de origem pode ter dado do paciente.
+                    _log_event("exames_so_lista", run_id=run_id, faltantes=faltantes_lab)
             extras_repetidos = evidencia_laboratorio.descartar_extras_do_mesmo_resultado(
-                resultado_validacao.get("exames_comparativo", []),
-                markdown_content or "",
-                exam_catalog_source.sinonimos_de,
+                comparativo_lab, markdown_content or "", exam_catalog_source.sinonimos_de
             )
             if extras_repetidos:
                 _log_event("extras_mesmo_resultado", run_id=run_id, descartados=extras_repetidos)
         except Exception as e:
-            # Selo é informativo: falha aqui não pode derrubar a validação.
+            # Falha aqui não pode derrubar a validação: fica o veredito da comparação.
             logger.warning(f"[WORKFLOW] Evidência de laboratório falhou: {type(e).__name__}: {e}")
-            exames_so_lista = []
-        if exames_so_lista:
-            # Só nomes de exame: a linha de origem pode ter dado do paciente.
-            _log_event("exames_so_lista", run_id=run_id, quantos=len(exames_so_lista), exames=exames_so_lista)
 
     # Coleta muito anterior ao ASO: aviso no exame e rejeição pela IA (STC-991).
     # Não muda faltantes nem confiança. Ver `data_exame`.
@@ -1686,8 +1717,6 @@ async def _processar_documento_completo_impl(
     poucas_paginas = _paginas_insuficientes(paginas_documento, len(exames_brnet or []))
     if poucas_paginas:
         confiabilidade_score = min(confiabilidade_score, TETO_CONFIANCA_POUCAS_PAGINAS)
-    if exames_so_lista:
-        confiabilidade_score = min(confiabilidade_score, TETO_CONFIANCA_SO_LISTA)
 
     confidence_details = {
         "score": confiabilidade_score,
@@ -1703,8 +1732,6 @@ async def _processar_documento_completo_impl(
         confidence_details["kit_vix_ausente"] = True
     if sinais_impossiveis:
         confidence_details["sinais_vitais_impossiveis"] = True
-    if exames_so_lista:
-        confidence_details["exames_so_lista"] = exames_so_lista
     if exames_data_antiga:
         confidence_details["exames_data_antiga"] = exames_data_antiga
     if poucas_paginas:
@@ -1735,6 +1762,7 @@ async def _processar_documento_completo_impl(
         # Posição das linhas no PDF. Sai daqui antes de gravar o payload: ver
         # `layout_ocr.separar`.
         layout_ocr.CHAVE_RESULTADO: ocr_resultado.get("layout"),
+        # A ordem aplicada às páginas (envio da clínica, staging): o arquivo guardado é regravado nela.
         "run_id": run_id,
         "cpf_processado": cpf_final if cpf_final else "Não encontrado",
         "cpf": cpf_final if cpf_final else "Não encontrado",  # Apelido para compatibilidade
@@ -1801,7 +1829,7 @@ async def _processar_documento_completo_impl(
     _log_event(
         "workflow_completed",
         run_id=run_id,
-        filename=arquivo.filename,
+        filename=mask_filename(arquivo.filename),
         status=resposta_final.get("status"),
         elapsed_seconds=round(time.perf_counter() - start_total, 3),
     )

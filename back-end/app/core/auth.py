@@ -7,15 +7,25 @@ import uuid
 import os
 from typing import Optional, List, Any
 from jose import JWTError, jwt
+from jose.exceptions import ExpiredSignatureError
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from app.models.user import User, TokenData, UserRole
+from app.models.user import User, TokenData, UserRole, pode_ver_dashboard, somente_leitura
 from app.core.database import user_db
 from app.core.config import settings
 from app.core.logging import set_user_context
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+def _nivel_do_erro_de_token(erro: JWTError) -> int:
+    """
+    Token vencido é rotina: a sessão expira e o front renova. Como ERROR, ele
+    era 9 de cada 10 ERROR da produção (dez/2026) e escondia os erros reais.
+    Assinatura ou formato inválido continua como WARNING: pode ser ataque.
+    """
+    return logging.INFO if isinstance(erro, ExpiredSignatureError) else logging.WARNING
 
 
 def _sujeito_nao_verificado(token: str) -> Optional[str]:
@@ -255,7 +265,8 @@ def decode_token(token: str) -> TokenData:
     except JWTError as e:
         # O token vencido ainda carrega de quem era. Sem isto, as milhares de
         # linhas de expiração por dia não identificavam ninguém.
-        logger.error(
+        logger.log(
+            _nivel_do_erro_de_token(e),
             "Erro ao decodificar token: %s",
             e,
             extra={"auth_email": _sujeito_nao_verificado(token)},
@@ -313,6 +324,7 @@ async def get_current_user(
             try:
                 existing_user = user_db.get_user_by_email(dev_email)
                 if existing_user:
+                    _barrar_escrita_do_auditor(request, existing_user)
                     return existing_user
 
                 # Garantir que exista ao menos uma clínica para associar ao usuário dev
@@ -343,8 +355,12 @@ async def get_current_user(
                     role=dev_role,
                     clinic_id=clinic_id
                 )
+                _barrar_escrita_do_auditor(request, created_user)
                 set_user_context(created_user)
                 return created_user
+            except HTTPException:
+                # A trava do Auditor: não pode cair no usuário dev ADMIN de baixo.
+                raise
             except Exception as e:
                 logger.warning(f"Falha ao montar usuário dev no banco: {e}")
                 dev_user = User(
@@ -398,8 +414,47 @@ async def get_current_user(
             detail="Usuário inativo"
         )
 
+    _barrar_escrita_do_auditor(request, user)
     set_user_context(user)
     return user
+
+
+# O que o Auditor (STC-1374) pode chamar: toda leitura e, de escrita, só o que
+# não muda dado do sistema — conferir o próprio token e as próprias notificações
+# (criar o aviso que a tela mostra e marcar como lido).
+_METODOS_DE_LEITURA = frozenset({"GET", "HEAD", "OPTIONS"})
+_ESCRITAS_DO_AUDITOR = ("/v1/auth/verify", "/v1/notifications")
+
+
+def _leitura_do_auditor(request: Request) -> bool:
+    if request.method in _METODOS_DE_LEITURA:
+        return True
+    # O caminho da rota, não `request.url.path`: a URL é montada com o cabeçalho Host, e num Starlette antigo um Host
+    # como "x/v1/notifications?" fazia qualquer escrita parecer notificação.
+    caminho = request.scope["path"].rstrip("/")
+    return any(caminho == rota or caminho.startswith(rota + "/") for rota in _ESCRITAS_DO_AUDITOR)
+
+
+def _barrar_escrita_do_auditor(request: Optional[Request], user: User) -> None:
+    """403 para toda escrita do Auditor, em qualquer rota, antes da guarda dela.
+
+    É a trava central: uma rota nova de escrita fica fechada para ele sem
+    ninguém lembrar de incluí-la numa lista."""
+    if request is None or not somente_leitura(user) or _leitura_do_auditor(request):
+        return
+    _registrar_recusa(
+        request,
+        "auth.access.denied",
+        "cargo_somente_leitura",
+        email=user.email,
+        papel=user.role.value,
+        rota=request.url.path,
+        metodo=request.method,
+    )
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Seu cargo é somente leitura: você pode ver, mas não alterar",
+    )
 
 
 def _exigir_papel(
@@ -418,6 +473,10 @@ def _exigir_papel(
     principal é MANAGER, que não entra lá) e o CHECKER + SENDER no envio.
     """
     if current_user.tem_papel(*permitidos):
+        return current_user
+    # O Auditor passa por toda guarda numa leitura: vê o que o ADMIN vê. A escrita
+    # já foi barrada em `get_current_user`; aqui é a segunda trava.
+    if somente_leitura(current_user) and request is not None and request.method in _METODOS_DE_LEITURA:
         return current_user
     _registrar_recusa(
         request,
@@ -517,7 +576,7 @@ async def get_current_upload_user(
             audience=settings.JWT_AUDIENCE,
         )
     except JWTError as e:
-        logger.error(f"Erro ao decodificar token de upload: {e}")
+        logger.log(_nivel_do_erro_de_token(e), "Erro ao decodificar token de upload: %s", e)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token de upload inválido ou expirado",
@@ -593,41 +652,45 @@ async def require_document_reader(
 # regra em `usePermissions.canViewDashboard`, e as duas precisam andar juntas.
 # VIEWER é o cargo que existe só para isto — somado a outro (ex.: CHECKER +
 # VIEWER), dá os indicadores sem dar a gestão.
-DASHBOARD_ROLES = (UserRole.ADMIN, UserRole.MANAGER, UserRole.VIEWER)
-
-
 async def require_dashboard(
     request: Request,
     current_user: User = Depends(get_current_user),
 ) -> User:
     """
-    Requer um papel com acesso ao dashboard de indicadores.
+    Requer acesso ao dashboard de indicadores.
 
-    A guarda é própria, e não `require_management`, de propósito: quem vê os
-    indicadores já mudou três vezes sem que a gestão administrativa mudasse
-    junto (a última trouxe de volta o VIEWER), e com esta separação a troca é
-    uma linha em `DASHBOARD_ROLES`.
+    Desde a STC-1333 (17/12/2026): só o Administrador (sempre) e o Gestor (salvo
+    se a gestão desmarcou "Ver o dashboard" para ele). O token não sabe do
+    checkbox, então a guarda consulta o banco a cada acesso. Ver
+    `pode_ver_dashboard`.
     """
-    return _exigir_papel(
-        request, current_user, DASHBOARD_ROLES,
-        "Seu perfil não tem acesso ao dashboard de indicadores",
+    if pode_ver_dashboard(current_user, user_db.acesso_dashboard(current_user.id)):
+        return current_user
+    _registrar_recusa(
+        request, "auth.access.denied", "sem_acesso_ao_dashboard",
+        email=current_user.email, rota=request.url.path if request is not None else None,
+    )
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Seu usuário não tem acesso ao dashboard de indicadores",
     )
 
 
 # Quem usa a tela Conduta Médica (sugestão e decisão de conduta) e ajusta as
 # regras de conduta por empresa. Espelho em front-end/hooks/usePermissions.ts
 # (`CONDUTA_ROLES`): mude os dois juntos.
-CONDUTA_ROLES = (UserRole.ADMIN, UserRole.MANAGER, UserRole.MEDICO)
+# Desde a STC-1333 (17/12/2026) o Gestor não usa a Conduta Médica: é do Médico (e do Administrador).
+CONDUTA_ROLES = (UserRole.ADMIN, UserRole.MEDICO)
 
 
 async def require_conduta(
     request: Request,
     current_user: User = Depends(get_current_user),
 ) -> User:
-    """Requer ADMIN, MANAGER ou MEDICO (ver `CONDUTA_ROLES`)."""
+    """Requer ADMIN ou MEDICO (ver `CONDUTA_ROLES`)."""
     return _exigir_papel(
         request, current_user, CONDUTA_ROLES,
-        "Apenas médicos ou gestores podem acessar a conduta",
+        "Apenas médicos ou administradores podem acessar a conduta",
     )
 
 

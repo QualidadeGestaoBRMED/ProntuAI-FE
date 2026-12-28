@@ -91,7 +91,14 @@ CAMINHO_SEMENTE = os.path.join(
 # no formato da carga inicial; a regra de mesma chave é substituída inteira e a
 # nova é acrescentada. A carga da 019 só semeia a tabela vazia, então ajuste de
 # regra depois dela só chega aos bancos já semeados por aqui.
-CARGAS = ("031_regras_exames_dez26.json",)
+CARGAS = (
+    "031_regras_exames_dez26.json",
+    "034_nomes_laudo_dez26.json",
+    "035_nomes_laudo_dez26_b.json",
+    "036_nomes_laudo_so_lista.json",
+    "037_laudo_espirometria.json",
+    "038_toxicologico_capilar.json",
+)
 
 # Teto de tamanho de regex vinda do painel: as maiores da carga inicial têm ~250.
 MAX_REGEX = 600

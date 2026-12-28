@@ -4,11 +4,13 @@ import { useSession } from "next-auth/react";
 import { redirect } from "next/navigation";
 import { ReactNode } from "react";
 import Link from "next/link";
-import { UserRole, papeisDoUsuario, temAlgumPapel } from "@/hooks/usePermissions";
+import { UserRole, papeisDoUsuario, podeVerTela } from "@/hooks/usePermissions";
 
 interface RequireRoleProps {
   children: ReactNode;
   allowedRoles: UserRole[];
+  /** Regra além do cargo (ex.: Gestor com o dashboard desligado). Falso nega como cargo errado. */
+  permitido?: boolean;
   fallback?: ReactNode;
   redirectTo?: string;
 }
@@ -38,6 +40,7 @@ interface RequireRoleProps {
 export function RequireRole({
   children,
   allowedRoles,
+  permitido = true,
   fallback,
   redirectTo = "/login"
 }: RequireRoleProps) {
@@ -59,11 +62,15 @@ export function RequireRole({
     redirect(redirectTo);
   }
 
-  // Basta um dos cargos do usuário estar na lista (como no back-end).
+  // Basta um dos cargos do usuário estar na lista (como no back-end). O Auditor
+  // abre toda tela que o ADMIN abre (STC-1374).
   const papeis = papeisDoUsuario(session?.user);
 
   // Not authorized
-  if (!temAlgumPapel(papeis, allowedRoles)) {
+  if (!podeVerTela(papeis, allowedRoles) || !permitido) {
+    if (papeis.includes("AUDITOR")) {
+      redirect("/checagem");
+    }
     if (papeis.includes("CURATOR")) {
       redirect("/admin/exames");
     }
@@ -75,9 +82,6 @@ export function RequireRole({
     }
     if (papeis.includes("SENDER")) {
       redirect("/anexar-prontuario");
-    }
-    if (papeis.includes("VIEWER")) {
-      redirect("/dashboard");
     }
     if (fallback) {
       return <>{fallback}</>;

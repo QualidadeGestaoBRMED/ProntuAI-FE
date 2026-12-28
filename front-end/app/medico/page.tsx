@@ -7,6 +7,7 @@ import { toast } from "sonner"
 import { AppSidebar } from "@/components/app-sidebar"
 import { NotificationBell } from "@/components/notification-bell"
 import { NotificationCenter } from "@/components/notification-center"
+import { CONDUTA_ROLES, usePermissions } from "@/hooks/usePermissions";
 import { RequireRole } from "@/components/require-role"
 import { paraDocumentoAprovado } from "@/components/tela-medico/documento-medico"
 import { ListaAnalises } from "@/components/tela-medico/lista-analises"
@@ -28,7 +29,7 @@ import { useNotifications } from "@/hooks/use-notifications"
  * aprovado só pela IA não chegam aqui. O documento que o próprio médico envia
  * ("Enviar documento para conduta", `/medico/enviar`) entra direto, sem Checagem. A normalidade é a leitura que já existe;
  * a sugestão de conduta ainda não (a API não existe), e a decisão fica só na
- * memória da página. ADMIN, MANAGER e MEDICO (`CONDUTA_ROLES`).
+ * memória da página. ADMIN e MEDICO (`CONDUTA_ROLES`).
  */
 /**
  * `?viewId=<id>` (o "Copiar link" da Revisão do ASO) abre o documento. À parte,
@@ -61,6 +62,8 @@ function AbrirDoLink({
 }
 
 export default function Page() {
+  // Auditor (STC-1374): vê a fila e os casos, sem enviar documento.
+  const { somenteLeitura } = usePermissions()
   const { unreadCount, activeProcess, setNotificationCenterOpen } = useNotifications()
   const [selecionada, setSelecionada] = useState<DocumentoAprovado | null>(null)
   const [decisoes, setDecisoes] = useState<Record<string, SituacaoAso>>({})
@@ -91,7 +94,7 @@ export default function Page() {
       : undefined
 
   return (
-    <RequireRole allowedRoles={["ADMIN", "MANAGER", "MEDICO"]}>
+    <RequireRole allowedRoles={CONDUTA_ROLES}>
       <SidebarProvider>
         <AppSidebar />
         <SidebarInset className="bg-sidebar group/sidebar-inset min-w-0">
@@ -111,14 +114,16 @@ export default function Page() {
           <div className="flex flex-col h-[calc(100svh-4rem)] bg-[hsl(240_5%_92.16%)] md:rounded-s-3xl md:group-peer-data-[state=collapsed]/sidebar-inset:rounded-s-none transition-all ease-in-out duration-300">
             <div className="flex-1 min-h-0 flex flex-col gap-4 p-4 md:p-6 lg:p-8 overflow-hidden">
               {/* O médico envia um documento pelo mesmo fluxo da clínica, sem Checagem: ele cai direto nesta lista. */}
-              <div className="flex shrink-0 justify-end">
-                <Button asChild>
-                  <Link href="/medico/enviar">
-                    <UploadIcon aria-hidden="true" />
-                    Validar outro documento
-                  </Link>
-                </Button>
-              </div>
+              {!somenteLeitura && (
+                <div className="flex shrink-0 justify-end">
+                  <Button asChild>
+                    <Link href="/medico/enviar">
+                      <UploadIcon aria-hidden="true" />
+                      Validar outro documento
+                    </Link>
+                  </Button>
+                </div>
+              )}
               <ListaAnalises
                 documentos={documentos}
                 carregando={fila.loading || linhasPorPagina === null}

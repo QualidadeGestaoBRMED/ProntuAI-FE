@@ -259,7 +259,8 @@ export function VisualizadorPdf({
 
   useEffect(() => {
     if (!destaque || !documento || !escala) return
-    rolarAte(destaque.pagina, Math.min(...destaque.caixas.map((c) => c.y)))
+    // Sem caixa: o topo da página.
+    rolarAte(destaque.pagina, destaque.caixas.length ? Math.min(...destaque.caixas.map((c) => c.y)) : 0)
   }, [destaque, documento, escala, rolarAte])
 
   // A leitura do OCR só é buscada quando o revisor começa a procurar.

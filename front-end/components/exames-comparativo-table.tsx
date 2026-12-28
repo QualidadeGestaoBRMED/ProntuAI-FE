@@ -24,13 +24,10 @@ import { centralizarDepoisDoPdf } from "@/lib/rolagem"
 export interface ExamesComparativoTableProps {
   tabela: TabelaComparacaoItem[];
   /**
-   * Mostra o status "Só na lista do ASO" no lugar de "Encontrado" quando o nome
-   * do exame só aparece na lista de procedimentos do ASO, sem resultado no PDF.
-   * É só exibição: a decisão da IA não muda. A linha de origem fica nas
-   * Evidências do modal. Só a tela do revisor liga; a da clínica e o chat
-   * seguem como antes. Documento antigo, sem os campos, renderiza igual.
+   * Liga os avisos do revisor no status. Só a tela dele liga; a da clínica e o
+   * chat seguem como antes. Documento antigo, sem os campos, renderiza igual.
    *
-   * Liga também o status "Laudo de outra pessoa": o laudo do exame traz nome e
+   * O status "Laudo de outra pessoa": o laudo do exame traz nome e
    * CPF de quem não é o paciente do pedido (STC-947). Só com o nome diferente,
    * sem CPF, o status é o mais fraco "Nome diferente no laudo". Vale para
    * encontrado e extra; o motivo, com o nome e o CPF mascarado, fica no tooltip
@@ -87,6 +84,37 @@ export const ehLaudo = (p: ParametroLido) => p.chave.startsWith("laudo_");
 
 export const foraDaFaixa = (p: ParametroLido) =>
   p.situacao === "acima" || p.situacao === "abaixo" || p.situacao === "alterado";
+
+/**
+ * Exame que só está na lista do ASO é "Não encontrado" (23/12/2026). O envio novo já chega assim do back-end; aqui valem
+ * os gravados antes, que vinham como encontrados com o selo "Só na lista do ASO". O que tem o valor lido no laudo segue
+ * encontrado: o laudo às vezes imprime outro nome ("Hormônio Tireoestimulante" para o TSH). Mesma régua do back-end
+ * (`reconhecer_pelo_valor_lido`): um terço dos parâmetros, para um "Eritrócitos" da urina não valer como hemograma.
+ * O que o BRNET não pediu sai da tabela: "além do previsto" é só o que está de fato no PDF. Sem a lista do BRNET, não dá
+ * para negar que foi pedido.
+ */
+export function soNaListaComoNaoEncontrado(
+  tabela: TabelaComparacaoItem[],
+  porExame?: Record<string, ParametroLido[]>,
+  examesBrnet?: string[] | null,
+): TabelaComparacaoItem[] {
+  const nome = (e: string) => e.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/gi, " ").trim().toUpperCase();
+  const pedidos = new Set((examesBrnet ?? []).map(nome));
+  return tabela.flatMap((item) => {
+    if (item.evidencia !== "so_lista") return item;
+    const parametros = porExame?.[item.exame]?.filter((p) => !ehLaudo(p)) ?? [];
+    const lidos = parametros.filter((p) => p.situacao !== "sem_resultado").length;
+    if (lidos === 0 || lidos * 3 < parametros.length) {
+      const pedido = pedidos.size === 0 || pedidos.has(nome(item.exame));
+      return pedido ? { ...item, status: "faltante" as const, evidencia: undefined } : [];
+    }
+    return {
+      ...item,
+      evidencia: "com_resultado",
+      justificativa: item.justificativa_comparacao ?? item.justificativa,
+    };
+  });
+}
 
 // O documento não diz o sexo e o valor só é normal pela faixa de um deles: não conta como alterado, mas vem junto
 // dos alterados e pode ser marcado como normal pelo revisor.
@@ -412,7 +440,7 @@ function getConformidade(status: TabelaComparacaoItem['status'], rotuloExtra = "
       };
     case "faltante":
       return { 
-        label: "Faltante", 
+        label: "Não encontrado", 
         icon: <XIcon className="inline-flex stroke-red-600" size={16} />, 
         color: "text-red-600" 
       };
@@ -428,16 +456,8 @@ function getConformidade(status: TabelaComparacaoItem['status'], rotuloExtra = "
   }
 }
 
-// Status exibido para o exame encontrado só na lista do ASO. A IA continua
-// dando o exame como encontrado; a tela avisa o revisor para conferir no PDF.
-const SO_NA_LISTA = {
-  label: "Só na lista do ASO",
-  icon: <AlertTriangleIcon className="inline-flex stroke-yellow-500" size={16} />,
-  color: "text-yellow-500",
-};
-
 // Status exibido para o exame cujo laudo traz nome e CPF de outra pessoa. É
-// aviso, como o "Só na lista do ASO": a IA não muda a decisão, o revisor confere.
+// aviso: a IA não muda a decisão, o revisor confere.
 const OUTRA_PESSOA = {
   label: "Laudo de outra pessoa",
   icon: <AlertTriangleIcon className="inline-flex stroke-yellow-500" size={16} />,
@@ -513,9 +533,8 @@ export function motivoOutraPessoa(pessoas: PessoaNoLaudo[]): string {
  * A ordem em que a tabela mostra os exames. Com a normalidade, primeiro os de
  * valor fora da faixa, depois os com valores lidos, depois o resto (11/12/2026).
  * Dentro de cada grupo: os "encontrados", os "faltantes", os "extras"; com a
- * evidência ligada, o laudo de outra pessoa e depois os "só na lista do ASO"
- * abrem o seu grupo (o status não muda, mas são os que o revisor precisa
- * conferir no PDF). O sort é estável: fora isso, a ordem do back-end se mantém. Exportada para quem precisa seguir a mesma sequência — o
+ * evidência ligada, o laudo de outra pessoa abre o seu grupo (o status não
+ * muda, mas é o que o revisor precisa conferir no PDF). O sort é estável: fora isso, a ordem do back-end se mantém. Exportada para quem precisa seguir a mesma sequência — o
  * botão que passa de exame em exame no PDF.
  */
 export function ordenarComparativo(
@@ -523,8 +542,6 @@ export function ordenarComparativo(
   mostrarEvidencia = false,
   normalidade?: Record<string, ParametroLido[]>,
 ): TabelaComparacaoItem[] {
-  const ehSoLista = (item: TabelaComparacaoItem) =>
-    mostrarEvidencia && item.evidencia === "so_lista";
   const temAlterado = (item: TabelaComparacaoItem) =>
     Boolean(normalidade?.[item.exame]?.some(foraDaFaixa));
   // Normalidade primeiro (11/12/2026): os exames com valor alterado, depois os com valores lidos, depois o resto.
@@ -554,8 +571,6 @@ export function ordenarComparativo(
     if (porStatus !== 0) return porStatus;
     const porOutraPessoa = pesoOutraPessoa(b) - pesoOutraPessoa(a);
     if (porOutraPessoa !== 0) return porOutraPessoa;
-    const porSoLista = Number(ehSoLista(b)) - Number(ehSoLista(a));
-    if (porSoLista !== 0) return porSoLista;
     return (Number(ehDataAntiga(b)) - Number(ehDataAntiga(a))) || (Number(temAlterado(b)) - Number(temAlterado(a)));
   });
 }
@@ -569,8 +584,6 @@ export default function ExamesComparativoTable({
   rotuloColunaExame = "Exame Previsto",
   rotuloExtra,
 }: ExamesComparativoTableProps) {
-  const ehSoLista = (item: TabelaComparacaoItem) =>
-    mostrarEvidencia && item.evidencia === "so_lista";
   const temAlterado = (item: TabelaComparacaoItem) =>
     Boolean(normalidade?.porExame[item.exame]?.some(foraDaFaixa));
   const sortedExames = ordenarComparativo(tabela, mostrarEvidencia, normalidade?.porExame);
@@ -631,13 +644,11 @@ export default function ExamesComparativoTable({
               ? outrasPessoas.some(temCpf)
                 ? OUTRA_PESSOA
                 : NOME_DIFERENTE
-              : ehSoLista(item)
-                ? SO_NA_LISTA
-                : dataAntiga
-                  ? DATA_ANTIGA
-                  : dataDivergente
-                    ? DATA_DIVERGENTE
-                    : getConformidade(item.status, rotuloExtra);
+              : dataAntiga
+                ? DATA_ANTIGA
+                : dataDivergente
+                  ? DATA_DIVERGENTE
+                  : getConformidade(item.status, rotuloExtra);
             const localizavel = Boolean(localizar?.porExame[item.exame]);
             const selecionado = localizar?.ativo?.exame === item.exame;
             const comValores = Boolean(normalidade?.porExame[item.exame]?.length) && item.status !== "faltante";

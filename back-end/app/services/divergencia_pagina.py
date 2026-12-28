@@ -11,7 +11,9 @@ dois sentidos:
   (`identidade_laudo`), sem detectar de novo.
 - **ausente**: o laudo de um exame da tabela não traz o nome do paciente
   (campo `nome_paciente`), ou não traz nem o nome nem o CPF (campo `cpf`).
-  O laudo vai da página em que ele começa até a anterior ao próximo laudo.
+  O laudo vai da página em que ele começa até a anterior ao próximo laudo; a
+  folha que continua o laudo da anterior vale pelo nome que está nela
+  (`_nome_na_folha_anterior`).
 
 O que ficou de fora, por medição em 500 documentos de produção (cópia de
 09/12/2026):
@@ -38,7 +40,7 @@ from __future__ import annotations
 import re
 from typing import Iterable, Optional
 
-from app.services import identidade_laudo, layout_ocr
+from app.services import identidade_laudo, layout_ocr, tipo_pagina
 
 DIFERENTE = "diferente"
 AUSENTE = "ausente"
@@ -72,6 +74,18 @@ def _grafia_parecida(texto: str, nome_paciente: str) -> bool:
     return identidade_laudo._semelhanca(valor, nome_paciente) >= identidade_laudo.LIMIAR_SEMELHANCA
 
 
+def _nome_rotulado_do_paciente(texto: str, nome_paciente: str) -> bool:
+    """O valor depois de "Nome:", "Paciente:" é o paciente pela mesma regra que
+    `identidade_laudo` usa para não acusá-lo de outra pessoa: o nome abreviado
+    ("Nome: Mario F T Exemplo" por MARIO FICTICIO TESTE EXEMPLO) é o paciente
+    lá, e não pode ser "laudo sem o nome" aqui (21/12/2026). Só linha rotulada e
+    com duas palavras de nome, no mínimo."""
+    valor = identidade_laudo._nome_rotulado(texto)
+    if not valor or len(identidade_laudo._tokens(valor)) < 2:
+        return False
+    return identidade_laudo.mesma_pessoa(valor, nome_paciente)
+
+
 def nome_presente(textos: Iterable[str], nome_paciente: Optional[str]) -> bool:
     """
     O nome do paciente aparece no trecho. Vale de dois jeitos:
@@ -80,7 +94,9 @@ def nome_presente(textos: Iterable[str], nome_paciente: Optional[str]) -> bool:
       `JANELA_NOME` linhas seguidas, cada uma com a tolerância de
       `identidade_laudo._token_igual`;
     - a grafia: uma linha que soa como o nome (`_grafia_parecida`), para o nome
-      que o OCR desfigura ("Mraia Fictuia da Sliva" por MARIA FICTICIA DA SILVA).
+      que o OCR desfigura ("Mraia Fictuia da Sliva" por MARIA FICTICIA DA SILVA);
+    - o rótulo: "Nome: Maria F da Silva", o nome abreviado que
+      `identidade_laudo.mesma_pessoa` aceita (`_nome_rotulado_do_paciente`).
 
     Nome com menos de duas palavras não tem como ser conferido: conta como
     presente.
@@ -94,7 +110,9 @@ def nome_presente(textos: Iterable[str], nome_paciente: Optional[str]) -> bool:
         casadas = sum(1 for t in alvo if any(identidade_laudo._token_igual(t, p) for p in palavras))
         if casadas >= 2 and casadas / len(alvo) >= FRACAO_NOME:
             return True
-    return any(_grafia_parecida(texto, nome_paciente) for texto in textos)
+    return any(
+        _grafia_parecida(texto, nome_paciente) or _nome_rotulado_do_paciente(texto, nome_paciente) for texto in textos
+    )
 
 
 def cpf_presente(textos: Iterable[str], cpf_paciente: str) -> bool:
@@ -142,7 +160,9 @@ def _diferentes(linhas: list[layout_ocr.LinhaPosicionada], outras_pessoas: Itera
             campo = CAMPO_CPF if trecho else CAMPO_NOME
             trecho = trecho or identidade_laudo.trecho_salvo(pessoa, linha.texto)
             caixa = layout_ocr.caixa_json(layout_ocr.caixa_do_trecho(linha, *trecho) if trecho else linha.caixa)
-            achados.append({"campo": campo, "tipo": DIFERENTE, "pagina": linha.pagina, "caixa": caixa})
+            achados.append(
+                {"campo": campo, "tipo": DIFERENTE, "pagina": linha.pagina, "caixa": caixa, "nome": pessoa.get("nome")}
+            )
     return achados
 
 
@@ -151,6 +171,13 @@ def _diferentes(linhas: list[layout_ocr.LinhaPosicionada], outras_pessoas: Itera
 _ROTULO_NOME_SOZINHO = re.compile(
     r"(?i)^[\s#*>|-]*(?:nome(?:\s+do\s+paciente|\s+completo)?|paciente|patient(?:\s+name)?|"
     r"colaborador[a]?|funcion[aá]ri[oa]|trabalhador[a]?|sobrenome)\s*:?\s*$"
+)
+# Qualquer campo do cabeçalho em que um formulário identifica o paciente, com ou sem valor. Exige o rótulo sozinho
+# ou seguido de dois-pontos: "Paciente orientado e corado" é frase do exame físico, não cabeçalho.
+_ROTULO_IDENTIFICACAO = re.compile(
+    r"(?i)^[\s#*>|-]*(?:nome(?:\s+d[oa]\s+\w+|\s+completo)?|paciente|patient(?:\s+name)?|colaborador[a]?|"
+    r"funcion[aá]ri[oa]|trabalhador[a]?|sobrenome|idade|(?:data\s+de\s+)?nascimento|data\s+nasc\.?|c\.?p\.?f\.?|r\.?g\.?)"
+    r"\s*(?::.*)?$"
 )
 _ROTULO_CPF = re.compile(r"(?i)\bC\.?P\.?F\b")
 
@@ -189,6 +216,45 @@ def _apontar(campo: Optional[tuple], titulo: tuple[int, dict]) -> tuple[int, dic
     return linha.pagina, layout_ocr.caixa_json(caixa)
 
 
+def _folhas_de_continuacao(por_pagina: dict[int, list[layout_ocr.LinhaPosicionada]]) -> set[int]:
+    """Páginas do mesmo tipo da anterior: a segunda folha da ficha, a do laboratório."""
+    tipos = {}
+    for pagina in range(1, max(por_pagina, default=0) + 1):
+        texto = "\n".join(linha.texto for linha in por_pagina.get(pagina, []))
+        tipos[pagina] = tipo_pagina.tipo_da_pagina(texto, len(texto.split()))
+    return {p for p, tipo in tipos.items() if tipo == tipos.get(p - 1) and tipo not in ("outro", "em_branco")}
+
+
+def _tem_cabecalho_proprio(linhas: list[layout_ocr.LinhaPosicionada]) -> bool:
+    """A página tem campo de identificação na metade de cima. No rodapé, "Paciente" é a linha da assinatura."""
+    return any(
+        linha.caixa[1] < layout_ocr.ESCALA / 2 and _ROTULO_IDENTIFICACAO.match(linha.texto) for linha in linhas
+    )
+
+
+def _nome_na_folha_anterior(
+    inicio: int,
+    por_pagina: dict[int, list[layout_ocr.LinhaPosicionada]],
+    continuacoes: set[int],
+    paginas_lista: set[int],
+    nome_paciente: Optional[str],
+) -> bool:
+    """
+    O exame aparece na segunda folha do laudo (o "Exame Físico" da ficha, o
+    hemograma do laboratório) e o nome do paciente só na primeira (23/12/2026).
+    Folha com cabeçalho de identificação próprio, mesmo em branco, é outro
+    formulário e não herda: o campo vazio é justamente o aviso.
+    """
+    pagina = inicio
+    while pagina in continuacoes and pagina - 1 not in paginas_lista:
+        if _tem_cabecalho_proprio(por_pagina.get(pagina, [])):
+            return False
+        pagina -= 1
+        if nome_presente([linha.texto for linha in por_pagina.get(pagina, [])], nome_paciente):
+            return True
+    return False
+
+
 def _ausentes(
     linhas: list[layout_ocr.LinhaPosicionada],
     inicios_laudo: dict[int, dict],
@@ -211,12 +277,15 @@ def _ausentes(
     alheias = {id(linhas[i]) for i in de_outras_pessoas}
     ultima = max(por_pagina)
     inicios = sorted(inicios_laudo)
+    continuacoes = _folhas_de_continuacao(por_pagina)
     achados = []
     for n, inicio in enumerate(inicios):
         fim = inicios[n + 1] - 1 if n + 1 < len(inicios) else ultima
         do_laudo = [l for p in range(inicio, fim + 1) if p not in paginas_lista for l in por_pagina.get(p, [])]
         textos = [l.texto for l in do_laudo]
         if nome_presente(textos, nome_paciente):
+            continue
+        if _nome_na_folha_anterior(inicio, por_pagina, continuacoes, paginas_lista, nome_paciente):
             continue
         titulo = (inicio, inicios_laudo[inicio])
         proprias = [l for l in do_laudo if id(l) not in alheias]
@@ -238,7 +307,9 @@ def divergencias(
     outras_pessoas: Optional[Iterable[dict]] = None,
 ) -> list[dict]:
     """
-    Cada página em que o CPF ou o nome não bate: {campo, tipo, pagina, caixas}.
+    Cada página em que o CPF ou o nome não bate: {campo, tipo, pagina, caixas, nome}.
+    `nome` é o da outra pessoa (só em diferente), para a Checagem pôr lado a lado
+    com o do pedido na conferência antes de aprovar.
 
     `inicios_laudo` é a página em que começa o laudo de cada exame da tabela,
     com a caixa (já em fração da página, `layout_ocr.caixa_json`) da linha que
@@ -263,6 +334,7 @@ def divergencias(
             "tipo": tipo,
             "pagina": pagina,
             "caixas": [achado["caixa"]],
+            "nome": achado.get("nome") or None,
         }
         for (campo, tipo, pagina), achado in sorted(
             vistos.items(), key=lambda item: (ordem_campo[item[0][0]], ordem_tipo[item[0][1]], item[0][2])

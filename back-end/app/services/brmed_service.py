@@ -5,6 +5,7 @@ import logging
 import time
 import httpx
 from app.core.config import settings
+from app.core.pii import mask_identifier
 from app.core import metrics
 from app.staging import pedidos_guardados
 
@@ -184,7 +185,7 @@ async def consultar_exames_prontuai_api(
             elapsed,
             "***" if cpf_norm else None,
             "***" if passaporte_norm else None,
-            cnpj_norm,
+            mask_identifier(cnpj_norm),
             exc,
         )
         return {"erro": f"Falha de comunicação com API externa: {exc}", "error_type": "technical", "source": "prontuai_api", "http_status": None}
@@ -194,7 +195,7 @@ async def consultar_exames_prontuai_api(
         "[PRONTUAI-API] request.done source=prontuai_api status=%s elapsed=%.3fs cnpj=%s has_cpf=%s has_passport=%s",
         response.status_code,
         elapsed,
-        cnpj_norm,
+        mask_identifier(cnpj_norm),
         bool(cpf_norm),
         bool(passaporte_norm),
     )
@@ -235,13 +236,29 @@ async def consultar_exames_prontuai_api(
     }
 
 
+def resultado_da_consulta(resultado: Dict[str, Any]) -> str:
+    """Rótulo `resultado` da métrica `prontuai_api_consultas`.
+
+    "falha" é só a técnica (rede, 5xx, resposta ilegível, integração sem
+    configuração). Paciente sem expedição em aberto (404, ~8% dos documentos por
+    semana) é "sem_pedido", e CPF/CNPJ ausente ou inválido é "dado_invalido":
+    são desfecho de negócio, que o revisor resolve, e contavam como falha no
+    alerta (STC-1368, 18/12/2026: zero timeout ou 5xx em 7 dias).
+    """
+    if "erro" not in resultado:
+        return "sucesso"
+    if resultado.get("error_type") != "semantic":
+        return "falha"
+    return "sem_pedido" if resultado.get("http_status") == 404 else "dado_invalido"
+
+
 async def consultar_exames_prontuai(
     cpf: Optional[str] = None,
     passaporte: Optional[str] = None,
     cnpj: Optional[str] = None,
 ) -> Dict[str, Any]:
     resultado = await consultar_exames_prontuai_api(cpf=cpf, passaporte=passaporte, cnpj=cnpj)
-    metrics.PRONTUAI_API_CONSULTAS.add(1, {"resultado": "falha" if "erro" in resultado else "sucesso"})
+    metrics.PRONTUAI_API_CONSULTAS.add(1, {"resultado": resultado_da_consulta(resultado)})
     # Gancho das ferramentas de staging: fora de lá devolve `resultado` sem tocar
     # em nada. Ver `app/staging/pedidos_guardados.py`.
     return await pedidos_guardados.aplicar(

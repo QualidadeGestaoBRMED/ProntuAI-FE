@@ -7,6 +7,7 @@ import { toast } from "sonner"
 import { useNotifications } from "@/hooks/use-notifications"
 import { useSession } from "next-auth/react"
 import { ProcessResult } from "@/types/process"
+import type { ConferenciaDivergencia } from "@/types/localizacao"
 import { lerDocumentoArquivado, mensagemDocumentoArquivado } from "@/lib/document-archive"
 import { DocumentDetailsModalChecagem } from "@/components/document-details-modal-checagem"
 import {
@@ -42,6 +43,7 @@ export function PainelChecagem({ atualizarACadaMs = 0 }: { atualizarACadaMs?: nu
   // do modal de detalhes, porque quem decide é este componente: o modal só
   // dispara handleAprovar/handleRejeitar e se fecha.
   const [feedbackAlvo, setFeedbackAlvo] = useState<FeedbackAlvo | null>(null)
+  const conferenciaRef = useRef<{ documentId: string; conferencia: ConferenciaDivergencia[] } | null>(null)
   const { updateProcessResultStatus, addNotification } = useNotifications()
   const {
     documents,
@@ -72,7 +74,9 @@ export function PainelChecagem({ atualizarACadaMs = 0 }: { atualizarACadaMs?: nu
   const reviewTimer = useReviewTimer()
   // Só lê quem não tem cargo que decide: o CURATOR, sozinho ou junto de um
   // SENDER (que envia, mas não aprova). Com CHECKER na lista, decide.
-  const { canValidateExams } = usePermissions()
+  // O Auditor (STC-1374) também só lê, mas abre o diálogo de feedback para ver
+  // o parecer; o diálogo não o deixa prosseguir.
+  const { canValidateExams, somenteLeitura: auditor } = usePermissions()
   const isReadOnly = !canValidateExams
   const {
     options: clinicOptions,
@@ -186,9 +190,11 @@ export function PainelChecagem({ atualizarACadaMs = 0 }: { atualizarACadaMs?: nu
    * salto sem explicação no dia do deploy — `fechar` guarda o acumulado, então
    * cancelar e voltar não perde nada (ver docs/tempo-de-revisao-desenho.md).
    */
-  const solicitarDecisao = (decisao: "aprovado" | "rejeitado") => {
-    if (isReadOnly || !selectedResult) return
+  const solicitarDecisao = (decisao: "aprovado" | "rejeitado", conferencia?: ConferenciaDivergencia[]) => {
+    if ((isReadOnly && !auditor) || !selectedResult) return
     const result = selectedResult
+    // As páginas de outra pessoa que o revisor conferiu no modal (21/12/2026): seguem no PATCH da aprovação.
+    conferenciaRef.current = decisao === "aprovado" && conferencia?.length ? { documentId: result.id, conferencia } : null
     reviewTimer.fechar(result.id)
     setFeedbackAlvo({
       documentId: result.id,
@@ -203,7 +209,7 @@ export function PainelChecagem({ atualizarACadaMs = 0 }: { atualizarACadaMs?: nu
 
   /** Avaliar a IA num documento JÁ decidido, pelo botão do modal de detalhes. */
   const abrirAvaliacao = (result: ProcessResult) => {
-    if (isReadOnly) return
+    if (isReadOnly && !auditor) return
     setFeedbackAlvo({
       documentId: result.id,
       paciente: result.patientName,
@@ -238,7 +244,7 @@ export function PainelChecagem({ atualizarACadaMs = 0 }: { atualizarACadaMs?: nu
     observacaoEncaminhamento,
   }: DecisaoConfirmada) => {
     const alvo = feedbackAlvo
-    if (!alvo) return
+    if (!alvo || auditor) return
     if (alvo.decisao === "aprovado")
       await handleAprovar(alvo.documentId, aprovacao?.motivo, encaminharMedico, observacaoEncaminhamento)
     else await handleRejeitar(alvo.documentId, rejeicao)
@@ -302,6 +308,9 @@ export function PainelChecagem({ atualizarACadaMs = 0 }: { atualizarACadaMs?: nu
           approval_reason: approvalReasonNormalized,
           encaminhar_medico: encaminharMedico,
           observacao_encaminhamento: observacaoEncaminhamento.trim(),
+          ...(conferenciaRef.current?.documentId === id
+            ? { conferencia_divergencias: conferenciaRef.current.conferencia }
+            : {}),
           ...(reviewTiming ? { review_timing: reviewTiming } : {}),
           result_payload: {
             ...(result?.result || {}),
@@ -596,6 +605,7 @@ export function PainelChecagem({ atualizarACadaMs = 0 }: { atualizarACadaMs?: nu
         onAvaliarIA={selectedResult ? () => abrirAvaliacao(selectedResult) : undefined}
         onSolicitarDecisao={solicitarDecisao}
         somenteLeitura={isReadOnly}
+        verDecisao={auditor}
         documentUrl={documentPreviewUrl}
         documentBlob={documentPreviewBlob}
         documentLoading={documentPreviewLoading}
@@ -604,6 +614,7 @@ export function PainelChecagem({ atualizarACadaMs = 0 }: { atualizarACadaMs?: nu
         alvo={feedbackAlvo}
         onClose={fecharFeedback}
         onConfirmarDecisao={confirmarDecisao}
+        somenteLeitura={auditor}
       />
     </>
   )

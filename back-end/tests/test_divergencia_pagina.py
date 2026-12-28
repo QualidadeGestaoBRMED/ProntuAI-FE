@@ -118,6 +118,19 @@ def test_nome_desfigurado_pelo_ocr_conta_pela_grafia():
     )
 
 
+def test_nome_abreviado_no_rotulo_e_o_paciente():
+    """21/12/2026: "Nome: Mario F T Exemplo" dava "laudo sem o nome". É o paciente pela mesma regra que não o
+    acusa de outra pessoa (primeiro nome e sobrenome iguais)."""
+    paciente = "Fulano Beltrano Ciclano de Tal"
+    assert divergencia_pagina.nome_presente(["Nome: Fulano B C de Tal"], paciente)
+    assert divergencia_pagina.nome_presente(["Paciente: FULANO B. C. TAL"], paciente)
+    # Outro nome, mesmo rotulado, continua ausente; e o nome solto, sem rótulo, não conta por esta regra.
+    assert not divergencia_pagina.nome_presente(["Nome: Cicrano Souza Lima"], paciente)
+    assert not divergencia_pagina.nome_presente(["Fulano B Tal"], paciente)
+    # Só o primeiro nome não basta.
+    assert not divergencia_pagina.nome_presente(["Nome: Fulano"], paciente)
+
+
 def test_nome_espalhado_em_campos_da_espirometria():
     # Impressão do espirômetro: sobrenome e nome em campos separados, a algumas linhas um do outro.
     linhas = ["Resultados de Teste de Funções pulmonares", "Sobrenome", "DE TAL", "Sexo", "Masculino", "Nome", "FULANO"]
@@ -148,3 +161,43 @@ def test_ausente_aponta_o_campo_de_identificacao_do_laudo():
     assert caixas[("nome_paciente", 2)]["y"] == 0.10
     assert caixas[("cpf", 2)]["y"] == 0.10  # sem rótulo de CPF, o campo do nome
     assert caixas[("nome_paciente", 3)]["y"] == 0.05
+
+
+def test_outra_pessoa_traz_o_nome_dela(monkeypatch):
+    """O nome da outra pessoa vai junto, para a conferência antes de aprovar pô-lo ao lado do paciente."""
+    rota = carregar(monkeypatch, BancoFalso(_documento(), LAYOUT))
+    resposta = rota.divergencias_do_documento("doc-1", current_user=_usuario())
+    nomes = {(d.campo, d.tipo, d.pagina): d.nome for d in resposta.divergencias}
+    assert nomes[("nome_paciente", "diferente", 5)]
+    assert "CICRANO" in nomes[("nome_paciente", "diferente", 5)].upper()
+    assert nomes[("nome_paciente", "ausente", 3)] is None
+
+
+# ── A folha que continua o laudo da anterior ────────────────────────────────
+
+FICHA_1 = ["Ficha Médica", "Nome Completo: MARIA FICTICIA DA SILVA", "Anamnese: sem queixas"]
+FICHA_2 = ["Exame Físico", "Ficha Clínica Ocupacional", "Paciente orientado e corado", "Pressão Arterial 120/80",
+           *["Normal"] * 7, "Médico Examinador", "Paciente"]  # assinaturas no rodapé
+
+
+def _ausentes_em(paginas, inicio):
+    titulo = {"x": 0, "y": 0, "w": 1, "h": 1}
+    respostas = [_resposta(*[(texto, 0.05 * i) for i, texto in enumerate(pagina, 1)]) for pagina in paginas]
+    achados = divergencia_pagina.divergencias(
+        _linhas_de(*respostas), {inicio: titulo}, set(), "MARIA FICTICIA DA SILVA", None, None
+    )
+    return [a["pagina"] for a in achados]
+
+
+def test_segunda_folha_da_ficha_vale_o_nome_da_primeira():
+    assert _ausentes_em([FICHA_1, FICHA_2], 2) == []
+
+
+@pytest.mark.parametrize("campo", ["Nome:", "Nome do Colaborador:", "Paciente", "Idade"])
+def test_formulario_com_identificacao_em_branco_continua_com_o_aviso(campo):
+    assert _ausentes_em([FICHA_1, ["Ficha Médica", campo, "Exame Físico"]], 2) == [2]
+
+
+def test_folha_anterior_de_outro_exame_nao_conta():
+    audio = ["Audiometria Tonal", "Nome: MARIA FICTICIA DA SILVA"]
+    assert _ausentes_em([audio, FICHA_2], 2) == [2]
