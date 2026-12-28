@@ -2508,10 +2508,17 @@ _NOME_RISCO = {"BAIXO": "baixo", "INTERMEDIARIO": "intermediário", "ALTO": "alt
                "EXTREMO": "extremo"}
 
 
-_RX_META_RISCO_BAIXO = re.compile(
-    r"\bBAIXO(?: RISCO)?(?: CARDIOVASCULAR)?\W*(?:INFERIOR A|MENOR QUE|<)\s*(\d{3})\b|<\s*(\d{3})\s*(?:<\s*\d+\s*)?(?:MG\s?/\s?DL\s*)?BAIXO\b")
-# A meta do LDL no risco baixo é 115 ou 130; a do colesterol não HDL, impressa ao lado, é 145 ou 160.
-_META_LDL_BAIXO = (100, 130)
+# O rótulo depois do número: "< 130 130 BAIXO < 100 100 INTERMEDIARIO", "INFERIOR A 130,0 MG/DL BAIXO INFERIOR A
+# 100,0 MG/DL INTERMEDIARIO", "INFERIOR A 115 MG/DL PARA PACIENTES COM BAIXO RISCO". Lido antes do rótulo na frente
+# do número: nessas tabelas o "BAIXO < 100" é a meta do intermediário, e um LDL de 119 saía acima (28/12/2026).
+_RX_META_ANTES_DO_BAIXO = re.compile(
+    r"(?:<|\bINFERIOR A|\bMENOR QUE|(?<![\d.,])\d{3}(?:[.,]\d+)?\s*(?:MG\s?/\s?DL)?)\s*(\d{3})(?![\d])(?:[.,]\d+)?"
+    r"\s*(?:MG\s?/\s?DL)?\s*(?:PARA (?:OS )?PACIENTES COM\s*)?BAIXO\b")
+# O rótulo na frente: "RISCO BAIXO INFERIOR A 130 MG/DL INTERMEDIARIO INFERIOR A 100 MG/DL".
+_RX_META_RISCO_BAIXO = re.compile(r"\bBAIXO(?: RISCO)?(?: CARDIOVASCULAR)?\W*(?:INFERIOR A|MENOR QUE|<)\s*(\d{3})\b")
+# A meta do LDL no risco baixo é 115 ou 130; a do colesterol não HDL, impressa ao lado, é 145 ou 160. O 100 é a do
+# risco intermediário: aceitar ele deixava passar a meta errada.
+_META_LDL_BAIXO = (115, 130)
 
 
 def _meta_ldl_mais_folgada(norm: str, nome_ini: int, nome_fim: int, valor_fim: int) -> Optional[float]:
@@ -2521,10 +2528,11 @@ def _meta_ldl_mais_folgada(norm: str, nome_ini: int, nome_fim: int, valor_fim: i
     for trecho in ((antes.group(0),) if antes else ()) + (norm[nome_fim:valor_fim + 1300],):
         if not re.search(r"\bRISCO\b", trecho):
             continue
-        for m in _RX_META_RISCO_BAIXO.finditer(trecho):
-            meta = float(m.group(1) or m.group(2))
-            if _META_LDL_BAIXO[0] <= meta <= _META_LDL_BAIXO[1]:
-                return meta
+        for rx in (_RX_META_ANTES_DO_BAIXO, _RX_META_RISCO_BAIXO):
+            for m in rx.finditer(trecho):
+                meta = float(m.group(1))
+                if _META_LDL_BAIXO[0] <= meta <= _META_LDL_BAIXO[1]:
+                    return meta
     return None
 
 

@@ -1840,6 +1840,31 @@ def test_ldl_acima_ate_da_meta_do_risco_baixo(modelo, valor, situacao):
     assert ne.classificar(ne.ler_valores(modelo.format(valor), "M", 40)["ldl"]) == situacao
 
 
+_LDL_ROTULO_DEPOIS = (
+    "Categoria de risco\nColesterol LDL\n{} mg/dL\n< 130\n130\nBaixo\n< 100\n100\nIntermediário\n70\n< 70\nAlto\n"
+    "50\n50\nMuito Alto\nColesterol NAO HDL\n150 mg/dL\n< 160\n160\nBaixo\n< 130\n< 130\nIntermediário\n"
+    "Os valores de referencia para o colesterol LDL foram substituidos pelos valores de meta terapeutica, estratificados "
+    "de acordo com o risco cardiovascular calculado.\n")
+
+
+@pytest.mark.parametrize("valor, situacao", [(119, "sem_referencia"), (132, "acima")])
+def test_ldl_meta_do_risco_baixo_com_o_rotulo_depois_do_numero(valor, situacao):
+    """"< 130 130 Baixo < 100 100 Intermediário": o 100 depois do "Baixo" é a meta do intermediário (28/12/2026)."""
+    lida = ne.ler_valores(_LDL_ROTULO_DEPOIS.format(valor), "M", 40)["ldl"]
+    assert ne.classificar(lida) == situacao
+    if situacao == "acima":
+        assert lida.faixa.maximo == 130
+
+
+def test_ldl_meta_do_risco_baixo_na_frase_depois_do_numero():
+    md = ("LDL COLESTEROL\navaliação de risco cardiovascular estimado\nAdultos acima de 20 anos:\n{} mg/dL\nResultado:\n"
+          "Inferior a 115 mg/dL\nPara pacientes com baixo risco cardiovascular\nInferior a 100 mg/dL\n"
+          "Para pacientes com risco cardiovascular intermediário:\nInferior a 70 mg/dL\n")
+    assert ne.classificar(ne.ler_valores(md.format(108), "M", 40)["ldl"]) == "sem_referencia"
+    lida = ne.ler_valores(md.format(120), "M", 40)["ldl"]
+    assert (lida.faixa.maximo, ne.classificar(lida)) == (115, "acima")
+
+
 def test_meta_do_colesterol_nao_hdl_nao_e_a_do_ldl():
     md = "COLESTEROL LDL\n150 mg/dL\nCOLESTEROL NAO HDL\n170 mg/dL\nCategoria de risco:\nBaixo: Inferior a 160 mg/dL\n"
     assert ne.classificar(ne.ler_valores(md, "M", 40)["ldl"]) == "sem_referencia"
