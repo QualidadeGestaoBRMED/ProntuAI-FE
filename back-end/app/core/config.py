@@ -3,6 +3,12 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+
+def dominios_de_email(valor: str) -> frozenset:
+    """"grupobrmed.com.br, @parceiro.com.br" → {"grupobrmed.com.br", "parceiro.com.br"}."""
+    return frozenset(d.strip().lower().lstrip("@") for d in valor.split(",") if d.strip())
+
+
 class Settings:
     BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     APP_ENV = os.getenv("APP_ENV", os.getenv("ENVIRONMENT", "production")).lower()
@@ -28,6 +34,9 @@ class Settings:
     # Grava em disco o OCR (`ocr_resultados/`) e a validação (`auditoria_validacao/`) de cada envio.
     # São dados de paciente em texto aberto: só para depurar em ambiente local.
     SALVAR_ARQUIVOS_DE_DEPURACAO = os.getenv("SALVAR_ARQUIVOS_DE_DEPURACAO", "false").lower() == "true"
+    # Domínios de e-mail da equipe interna, separados por vírgula. Fora deles a conta é de clínica e só recebe
+    # SENDER (`app/api/v1/users.py`). Espelho de `DOMINIOS_INTERNOS` em front-end/app/admin/users/page.tsx.
+    DOMINIOS_INTERNOS = dominios_de_email(os.getenv("DOMINIOS_INTERNOS", "grupobrmed.com.br"))
     AUDIT_LOG_ENABLED = os.getenv("AUDIT_LOG_ENABLED", "true").lower() == "true"
 
     # Varredura determinística do markdown pelos termos do catálogo de exames.

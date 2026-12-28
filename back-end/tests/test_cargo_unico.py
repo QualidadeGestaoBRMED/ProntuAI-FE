@@ -141,7 +141,8 @@ def test_conta_antiga_com_dois_cargos_pode_ser_renomeada_e_corrigida(monkeypatch
 # ── domínio interno ──────────────────────────────────────────────────────────
 
 def test_dominio_interno_vem_do_ambiente(monkeypatch):
-    monkeypatch.setenv("DOMINIOS_INTERNOS", "grupobrmed.com.br, @parceiro.com.br")
+    from app.core.config import dominios_de_email, settings
+    monkeypatch.setattr(settings, "DOMINIOS_INTERNOS", dominios_de_email("grupobrmed.com.br, @parceiro.com.br"))
     banco = BancoFalso()
     users = carregar(monkeypatch, banco, "app.api.v1.users")
     criar(users, {"email": "x@Parceiro.com.br", "name": "x", "roles": ["CHECKER"]}, ADMIN)
