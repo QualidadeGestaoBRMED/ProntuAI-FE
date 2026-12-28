@@ -1728,7 +1728,7 @@ async def _ocr_pipeline_impl(
         metrics.OCR_DURACAO.record(time.perf_counter() - start_total, {"motor": motor_metrica})
         logger.info(f"[OCR] Pipeline OCR finalizado em {time.perf_counter() - start_total:.2f}s")
 
-    # Reordenação das páginas (envio da clínica, só staging): antes de tudo o que
+    # Reordenação das páginas (envio da clínica e do médico, só staging): antes de tudo o que
     # lê o markdown, para a numeração nova valer em todas as etapas seguintes.
     # Falhou, segue na ordem em que chegou.
     reordenacao = None

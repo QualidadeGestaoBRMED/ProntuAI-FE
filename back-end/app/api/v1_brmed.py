@@ -1023,7 +1023,7 @@ async def process_document_background(
                 resultado, layout = None, None
 
         # O original pode ter sido ordenado por uma regra anterior: refaz só a ordem.
-        if resultado is not None and settings.REORDENAR_PAGINAS_NO_ENVIO and not do_medico:
+        if resultado is not None and settings.REORDENAR_PAGINAS_NO_ENVIO:
             try:
                 refeito = await asyncio.to_thread(reordenacao_paginas.refazer, resultado, layout, file_content)
                 if refeito is not None:
@@ -1042,7 +1042,7 @@ async def process_document_background(
                 clinic_id=clinic_id,
                 clinic_name=clinic_name,
                 contar_nas_metricas=not do_medico,
-                reordenar_paginas=settings.REORDENAR_PAGINAS_NO_ENVIO and not do_medico,
+                reordenar_paginas=settings.REORDENAR_PAGINAS_NO_ENVIO,
             )
             layout = layout_ocr.separar(resultado)
         _reordenar_arquivo_guardado(stored_path, resultado, job_id)

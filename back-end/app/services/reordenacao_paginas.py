@@ -1,7 +1,7 @@
 """
-Reordenação das páginas do PDF no envio da clínica (STC-1347, só staging por ora).
+Reordenação das páginas do PDF no envio da clínica e do médico (STC-1347, só staging por ora).
 
-O PDF chega na ordem em que a clínica escaneou. Este passo, logo depois do OCR
+O PDF chega na ordem em que foi escaneado. Este passo, logo depois do OCR
 por página, classifica cada página pelo texto lido e regrava o documento com o
 ASO primeiro, o voucher por último e o resto agrupado por tipo. Dentro do grupo
 vale a numeração impressa no laudo ("Página 2/3"); sem ela, a ordem de chegada.
