@@ -842,3 +842,30 @@ def test_folha_de_ciencia_da_perda_auditiva_e_alterado():
              "CARACTERIZADA COMO:\nOD: PA mista nas preof.de\n4ke 8KHz.\n")
     assert qual_audiometria.ler(titulo + folha)["audiometria"] == "alterado"
     assert qual_audiometria.ler(titulo)["audiometria"] != "alterado"
+
+
+# ── Bateria de 30 documentos (23/12/2026) ──
+
+def test_audiometria_com_as_duas_opcoes_impressas_e_sem_marca():
+    from app.services.conduta.leitores import qual_audiometria
+
+    opcoes = "AUDIOMETRIA\nAUDIÔMETRO\nDIAGNÓSTICO AUDIOLÓGICO E EVOLUTIVO\n{}\n{}\nEstável\nDesencadeamento\nAgravamento\n"
+    ler = lambda *linhas: qual_audiometria.ler(opcoes.format(*linhas))["audiometria"]
+    assert ler("Dentro dos limites aceitáveis", "Rebaixamento Auditivo") == "sem_conclusao"
+    assert ler("Dentro dos limites aceitáveis", "(X) Rebaixamento Auditivo") == "alterado"
+
+
+def test_audiometria_manuscrita_com_alteracao_mal_lida():
+    from app.services.conduta.leitores import qual_audiometria
+
+    md = "AUDIOMETRIA OCUPACIONAL\nORELHA DIREITA\nLaudo: Limiares aucudegicar com alterocoo bilaterol\n00 com configuração entolhe OE\n"
+    assert qual_audiometria.ler(md)["audiometria"] == "alterado"
+
+
+def test_glicemia_do_cabecalho_do_aparelho_nao_fecha_o_ecg():
+    from app.services.conduta.leitores import qual_ecg
+
+    cabecalho = "LAUDO DE ELETROCARDIOGRAMA (ECG)\nNome: Fulano de Tal\nGlicemia\n{}\nIMC (kg/cm) 32\nRitmo sinusal\nImpressão: exame normal\n"
+    assert qual_ecg.ler(cabecalho.format("(mg/dL) 0"))["ecg"] == "normal"
+    # O laudo de glicemia de verdade continua encerrando.
+    assert qual_ecg.ler("ELETROCARDIOGRAMA\nNome: Fulano\nGLICEMIA\nMaterial: soro\nExame normal\n")["ecg"] is None

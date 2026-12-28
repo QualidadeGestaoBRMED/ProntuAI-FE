@@ -65,6 +65,7 @@ const roleBadges: Record<UserRole, string> = {
   MANAGER: "bg-amber-100 text-amber-800",
   CURATOR: "bg-teal-100 text-teal-800",
   MEDICO: "bg-rose-100 text-rose-800",
+  AUDITOR: "bg-zinc-200 text-zinc-800",
   CHECKER: "bg-blue-100 text-blue-800",
   SENDER: "bg-green-100 text-green-800",
   VIEWER: "bg-slate-100 text-slate-800",
@@ -114,7 +115,8 @@ export default function UsersAdminPage() {
     process.env.NEXT_PUBLIC_DEV_AUTH_BYPASS === "true";
   const temSessao = bypassAuth || !!session?.user?.email;
   // MANAGER pode gerenciar usuários, mas só atribui CHECKER (equipe) e SENDER (clínica)
-  const { isAdmin: canAssignAdmin } = usePermissions();
+  // Auditor (STC-1374): vê a lista, sem criar, editar nem desativar.
+  const { isAdmin: canAssignAdmin, somenteLeitura } = usePermissions();
   const cargosPermitidos: UserRole[] = canAssignAdmin
     ? CARGOS_INTERNOS
     : CARGOS_INTERNOS.filter((c) => PAPEIS_DO_GESTOR.includes(c));
@@ -141,7 +143,6 @@ export default function UsersAdminPage() {
   const [formCargo, setFormCargo] = useState<UserRole | null>(null);
   // null = segue a sugestão do domínio do e-mail.
   const [formTipo, setFormTipo] = useState<TipoConta | null>(null);
-  const [formConfirmado, setFormConfirmado] = useState(false);
   // Checkbox "Ver o dashboard" do Gestor. null = padrão (vê).
   const [formVerDashboard, setFormVerDashboard] = useState<boolean | null>(null);
   const [formClinicId, setFormClinicId] = useState("");
@@ -165,9 +166,8 @@ export default function UsersAdminPage() {
   const handleEmailChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const value = e.target.value;
     setFormEmail(value);
-    // E-mail novo, sugestão nova: a troca de tipo e a confirmação valiam para o anterior.
+    // E-mail novo, sugestão nova: a troca de tipo valia para o anterior.
     setFormTipo(null);
-    setFormConfirmado(false);
     if (value) {
       validateEmail(value);
     } else {
@@ -228,13 +228,6 @@ export default function UsersAdminPage() {
   const tipoEdicao = formTipo ?? sugeridoEdicao;
   const cargoNovo = cargoFinal(tipoNovo, formCargo);
   const cargoEdicao = cargoFinal(tipoEdicao, formCargo);
-  // E-mail de fora como equipe interna só sai com a confirmação marcada (o servidor também exige).
-  const faltaConfirmarNovo = sugeridoNovo === "clinica" && tipoNovo === "interna" && !formConfirmado;
-  // Na edição, só quando o cargo muda: quem já tem o cargo interno não confirma de novo para trocar o nome.
-  const papeisAtuais = selectedUser ? papeisDoUsuario(selectedUser) : [];
-  const cargoMudou = !(papeisAtuais.length === 1 && papeisAtuais[0] === cargoEdicao);
-  const precisaConfirmarEdicao = sugeridoEdicao === "clinica" && tipoEdicao === "interna" && cargoMudou;
-  const faltaConfirmarEdicao = precisaConfirmarEdicao && !formConfirmado;
 
   const verDashboardEfetivo = formVerDashboard ?? true;
   // Trocar o cargo volta o checkbox ao padrão.
@@ -243,10 +236,11 @@ export default function UsersAdminPage() {
     setFormVerDashboard(null);
   };
 
-  /** Campos comuns ao criar e ao editar: o checkbox do Gestor (só o ADMIN muda) e a confirmação. */
+  /** Campos comuns ao criar e ao editar: o checkbox do Gestor (só o ADMIN muda) e, no e-mail de fora,
+   * a confirmação que o servidor exige: escolher "Equipe interna" já é a confirmação. */
   const extrasDoCargo = (cargo: UserRole, tipo: TipoConta | null, sugerido: TipoConta | null) => ({
     ...(canAssignAdmin && cargo === "MANAGER" ? { ver_dashboard: verDashboardEfetivo } : {}),
-    ...(sugerido === "clinica" && tipo === "interna" ? { confirmar_acesso_interno: formConfirmado } : {}),
+    ...(sugerido === "clinica" && tipo === "interna" ? { confirmar_acesso_interno: true } : {}),
   });
 
   const limparFormulario = () => {
@@ -254,7 +248,6 @@ export default function UsersAdminPage() {
     setFormName("");
     setFormCargo(null);
     setFormTipo(null);
-    setFormConfirmado(false);
     setFormVerDashboard(null);
     setFormClinicId("");
     setEmailError("");
@@ -444,7 +437,6 @@ export default function UsersAdminPage() {
     setFormCargo(
       tipo === "clinica" ? "SENDER" : papeisDoUsuario(user).find((c) => CARGOS_INTERNOS.includes(c)) ?? null,
     );
-    setFormConfirmado(false);
     setFormVerDashboard(papeisDoUsuario(user).includes("MANAGER") && user.ver_dashboard === false ? false : null);
     setFormClinicId(user.clinic_id ?? "");
     setEditModalOpen(true);
@@ -471,15 +463,17 @@ export default function UsersAdminPage() {
                   Gerencie permissões e acesso dos usuários
                 </p>
               </div>
-              <Button
-                onClick={() => {
-                  limparFormulario();
-                  setCreateModalOpen(true);
-                }}
-                className="hover:scale-105 transition-transform"
-              >
-                + Novo Usuário
-              </Button>
+              {!somenteLeitura && (
+                <Button
+                  onClick={() => {
+                    limparFormulario();
+                    setCreateModalOpen(true);
+                  }}
+                  className="hover:scale-105 transition-transform"
+                >
+                  + Novo Usuário
+                </Button>
+              )}
             </div>
 
             <div className="bg-white rounded-lg shadow">
@@ -576,7 +570,7 @@ export default function UsersAdminPage() {
                               gestor só edita quem tem apenas CHECKER/SENDER e
                               nunca ativa ou desativa. Esconder aqui é só para
                               não oferecer um botão que o servidor vai recusar. */}
-                          {(canAssignAdmin ||
+                          {!somenteLeitura && (canAssignAdmin ||
                             papeisDoUsuario(user).every((p) => PAPEIS_DO_GESTOR.includes(p))) && (
                             <Button
                               variant="outline"
@@ -652,8 +646,6 @@ export default function UsersAdminPage() {
                 tipoSugerido={sugeridoNovo}
                 tipo={tipoNovo}
                 onTipo={setFormTipo}
-                confirmadoExterno={formConfirmado}
-                onConfirmadoExterno={setFormConfirmado}
                 verDashboard={verDashboardEfetivo}
                 onVerDashboard={setFormVerDashboard}
                 podeMudarDashboard={canAssignAdmin}
@@ -686,7 +678,6 @@ export default function UsersAdminPage() {
                   !formEmail ||
                   !formName ||
                   !cargoNovo ||
-                  faltaConfirmarNovo ||
                   (cargoNovo === "SENDER" && !formClinicId)
                 }
               >
@@ -724,9 +715,6 @@ export default function UsersAdminPage() {
                 tipoSugerido={sugeridoEdicao}
                 tipo={tipoEdicao}
                 onTipo={setFormTipo}
-                confirmadoExterno={formConfirmado}
-                onConfirmadoExterno={setFormConfirmado}
-                pedirConfirmacao={precisaConfirmarEdicao}
                 verDashboard={verDashboardEfetivo}
                 onVerDashboard={setFormVerDashboard}
                 podeMudarDashboard={canAssignAdmin}
@@ -747,7 +735,7 @@ export default function UsersAdminPage() {
               </Button>
               <Button
                 onClick={handleUpdateUser}
-                disabled={!cargoEdicao || faltaConfirmarEdicao || (cargoEdicao === "SENDER" && !formClinicId)}
+                disabled={!cargoEdicao || (cargoEdicao === "SENDER" && !formClinicId)}
               >
                 Salvar alterações
               </Button>

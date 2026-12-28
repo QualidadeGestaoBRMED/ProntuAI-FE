@@ -1,11 +1,13 @@
 import os
 import re
 import unicodedata
+from uuid import uuid4
 from typing import List, Dict, Any, Optional
 import logging
 import hashlib
 import hmac
 from app.core.config import settings
+from app.core.pii import mask_identifier
 from app.services import exam_catalog_source, regras_identificacao
 from tenacity import retry, wait_exponential, stop_after_attempt
 import numpy as np
@@ -265,6 +267,12 @@ def _pedido_equivalente(exame: str, brnet_norm_list: List[tuple]) -> Optional[st
             return exame_brnet
     return None
 
+def foi_pedido(exame: str, exames_brnet: List[str]) -> bool:
+    """O BRNET pediu `exame`, com este nome ou com outro do mesmo exame. Sem a lista do BRNET, não dá para negar."""
+    pedidos = [(e, _normalizar_exame(e)) for e in exames_brnet or []]
+    return not pedidos or _pedido_equivalente(exame, pedidos) is not None
+
+
 async def comparar_exames_com_rag(exames_ocr: list[str], exames_brnet: list[str]) -> Dict[str, Any]:
     """
     Compara listas de exames usando o índice de similaridade e, se necessário, LLM para desempate.
@@ -373,10 +381,16 @@ async def comparar_exames_com_rag(exames_ocr: list[str], exames_brnet: list[str]
 
 
 def salvar_auditoria(cpf: str, obrigatorios: List[str], enviados: List[str], resultado: Dict[str, Any]):
-    """Salva o resultado da validação para auditoria."""
+    """
+    Salva o resultado da validação em arquivo, para depuração. Desligado por
+    padrão (`SALVAR_ARQUIVOS_DE_DEPURACAO`): o arquivo leva o CPF, ninguém o lê e
+    o mesmo resultado já fica gravado no documento, no banco.
+    """
+    if not settings.SALVAR_ARQUIVOS_DE_DEPURACAO:
+        return ""
     os.makedirs("auditoria_validacao", exist_ok=True)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    fn = f"auditoria_validacao/validacao_{cpf}_{ts}.json"
+    fn = f"auditoria_validacao/validacao_{uuid4().hex}_{ts}.json"
     with open(fn, "w", encoding="utf-8") as f:
         json.dump({
             "cpf": cpf,
@@ -421,7 +435,7 @@ async def validar_exames(cpf: str, exames_obrigatorios: List[str], exames_enviad
         _log_event(
             "comparacao_raw",
             run_id=run_id,
-            cpf=cpf,
+            cpf=mask_identifier(cpf),
             comparacao_raw=comparacao_list,
             comparacao_raw_count=len(comparacao_list or []),
         )
@@ -515,7 +529,7 @@ async def validar_exames(cpf: str, exames_obrigatorios: List[str], exames_enviad
         _log_event(
             "comparacao_corrigida",
             run_id=run_id,
-            cpf=cpf,
+            cpf=mask_identifier(cpf),
             status_counts=status_counts,
             comparacao_corrigida=comparacao_corrigida,
             comparacao_corrigida_count=len(comparacao_corrigida or []),

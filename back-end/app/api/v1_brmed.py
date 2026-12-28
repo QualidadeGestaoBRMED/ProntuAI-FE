@@ -1,7 +1,8 @@
 from fastapi import APIRouter, HTTPException, status, UploadFile, File, Body, Depends, Form, Request
 from fastapi.responses import StreamingResponse
 from app.services import workflow_service, brmed_service, layout_ocr, reenvio_service, reordenacao_paginas, marca_oit_imagem
-from app.core.job_manager import job_manager
+from app.core.job_manager import Job, job_manager
+from app.services.retomada_envios import EnvioNaoRetomavel
 from app.core.auth import (
     CONDUTA_ROLES, create_upload_token, require_envio, require_sender, require_upload_sender, get_current_user,
 )
@@ -29,7 +30,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 router = APIRouter()
-from app.core.pii import mask_filename
+from app.core.pii import mask_filename, mask_identifier
 
 logger = logging.getLogger(__name__)
 
@@ -72,13 +73,14 @@ def _store_upload_bytes(content: bytes, original_name: str, prefix: str | None) 
         f.write(content)
     return str(dest_path)
 
-def _store_upload_file(file_path: str, original_name: str, prefix: str | None) -> str:
-    storage_dir = Path(settings.DOCUMENT_STORAGE_DIR)
-    storage_dir.mkdir(parents=True, exist_ok=True)
+def _caminho_guardado(original_name: str, prefix: str | None) -> Path:
     safe_name = _safe_filename(original_name)
-    if prefix:
-        safe_name = f"{prefix}_{safe_name}"
-    dest_path = storage_dir / safe_name
+    return Path(settings.DOCUMENT_STORAGE_DIR) / (f"{prefix}_{safe_name}" if prefix else safe_name)
+
+
+def _store_upload_file(file_path: str, original_name: str, prefix: str | None) -> str:
+    dest_path = _caminho_guardado(original_name, prefix)
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(file_path, dest_path)
     return str(dest_path)
 
@@ -90,35 +92,39 @@ def _reordenar_arquivo_guardado(stored_path: str | None, resultado: dict, job_id
     do layout. Vale também para o reaproveitamento do mesmo arquivo: o layout
     reaproveitado já está na ordem do original.
 
-    O arquivo como chegou fica ao lado, com o prefixo `original_` (decisão de
-    18/12/2026, a rever: dobra o disco dos reordenados e o arquivamento só leva
-    o `file_path`).
+    Só o reordenado fica guardado (decisão de 28/12/2026): as páginas são as
+    mesmas, e a ordem de chegada se reconstrói pelo `ordem` do payload.
     """
     reordenacao = resultado.get("reordenacao_paginas") if isinstance(resultado, dict) else None
     if not stored_path or not isinstance(reordenacao, dict) or not reordenacao.get("alterada"):
         return
-    criados: list[Path] = []
+    reordenacao.pop("reordenar_na_leitura", None)  # reaproveitado de um envio em que a gravação falhou
+    provisorio = None
+    reordenado = None
     try:
         with open(stored_path, "rb") as arquivo:
             conteudo = arquivo.read()
         reordenado = reordenacao_paginas.reordenar_pdf(conteudo, reordenacao["ordem"])
         destino = Path(stored_path)
-        original = destino.with_name(f"original_{destino.name}")
         provisorio = destino.with_name(f".{destino.name}.reordenando")
-        criados = [original, provisorio]
-        original.write_bytes(conteudo)
         provisorio.write_bytes(reordenado)
         os.replace(provisorio, destino)
-        reordenacao["arquivo_original"] = original.name
+        reordenacao.pop("arquivo_original", None)  # reaproveitado de um envio que ainda guardava os dois
         reordenacao["arquivo_reordenado"] = True
         logger.info("[JOB %s] PDF regravado com as páginas reordenadas", job_id)
     except Exception as erro:
-        # O OCR já está na numeração nova: o destaque no PDF vai cair na página
-        # errada. A aba "Ordem das páginas" mostra o aviso.
-        reordenacao["arquivo_reordenado"] = False
-        # O arquivo guardado continua o que chegou: a cópia e o provisório sobrariam sem ninguém apontar para eles.
-        for sobra in criados:
-            sobra.unlink(missing_ok=True)
+        # O OCR já está na numeração nova. Se o PDF se deixa reordenar e só a
+        # gravação falhou (disco cheio), `/documents/{id}/view` o entrega na ordem
+        # nova a cada abertura. Se nem isso, o destaque cai na página errada e a
+        # Checagem mostra o aviso.
+        if reordenado is not None:
+            reordenacao.pop("arquivo_reordenado", None)
+            reordenacao["reordenar_na_leitura"] = True
+        else:
+            reordenacao["arquivo_reordenado"] = False
+        # O arquivo guardado continua o que chegou: o provisório sobraria sem ninguém apontar para ele.
+        if provisorio is not None:
+            provisorio.unlink(missing_ok=True)
         logger.error("[JOB %s] Falha ao regravar o PDF reordenado: %s", job_id, type(erro).__name__)
 
 
@@ -257,6 +263,52 @@ def _run_background_job_in_thread(**kwargs) -> None:
             except Exception:
                 logger.exception("[JOB %s] Não foi possível marcar job como failed após exceção do thread worker", job_id)
 
+
+def refazer_envio(job: Job) -> None:
+    """Processa de novo um envio que a parada do back-end interrompeu, com o mesmo job (ver `retomada_envios`).
+
+    Parte do PDF guardado, cujo nome leva o `job_id`. Se o documento já tinha sido gravado, só conclui o job: refazer
+    criaria um documento repetido na Checagem.
+    """
+    metadata = job.metadata or {}
+    filename = metadata.get("filename")
+    if not filename or not isinstance(metadata.get("exames_obrigatorios"), list):
+        raise EnvioNaoRetomavel("job sem os dados do envio")
+    guardado = _caminho_guardado(filename, job.job_id)
+
+    documento = user_db.documento_do_arquivo(str(guardado), desde=job.created_at)
+    if documento:
+        payload = documento.result_payload if isinstance(documento.result_payload, dict) else {}
+        asyncio.run(job_manager.complete_job(job.job_id, {**payload, "document_id": documento.id}))
+        logger.info("[JOB %s] Documento %s já estava gravado: job concluído na retomada", job.job_id, documento.id)
+        return
+
+    # Interrompido depois de regravar as páginas em outra ordem, o guardado já é o reordenado: o OCR o lê de novo
+    # e a classificação chega à mesma ordem.
+    if not guardado.exists():
+        raise EnvioNaoRetomavel("PDF não encontrado")
+
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as temporario:
+        pass
+    shutil.copyfile(guardado, temporario.name)
+    origem = metadata.get("origem")
+    clinic_id = None if origem == ORIGEM_MEDICO else metadata.get("clinic_id")
+    _run_background_job_in_thread(
+        job_id=job.job_id,
+        file_path=temporario.name,
+        stored_path=str(guardado),
+        filename=filename,
+        exames_obrigatorios=metadata["exames_obrigatorios"],
+        uploaded_by_user_id=metadata.get("uploaded_by_user_id"),
+        clinic_id=clinic_id,
+        clinic_cnpj=_get_clinic_cnpj(clinic_id),
+        clinic_name=_get_clinic_name(clinic_id),
+        uploaded_by_user_email=metadata.get("uploaded_by_user_email"),
+        content_hash=None,
+        origem=origem,
+    )
+
+
 @router.post("/processar-documento", summary="Processar documento completo com OCR, BRMED e Validação")
 async def processar_documento_completo_api(
     arquivo: UploadFile = File(...),
@@ -293,7 +345,7 @@ async def processar_documento_completo_api(
         current_user.email,
         current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role),
         current_user.clinic_id,
-        arquivo.filename,
+        mask_filename(arquivo.filename),
         file_size,
     )
     metrics.DOCUMENTOS_ENVIADOS.add(
@@ -453,7 +505,7 @@ async def processar_documento_stream_api(
         current_user.id,
         current_user.email,
         current_user.clinic_id,
-        arquivo.filename,
+        mask_filename(arquivo.filename),
         file_size,
     )
     metrics.DOCUMENTOS_ENVIADOS.add(
@@ -645,7 +697,7 @@ async def processar_documento_async_api(
         current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role),
         current_user.clinic_id,
         origem,
-        arquivo.filename,
+        mask_filename(arquivo.filename),
         file_size,
     )
     # O envio do médico não é envio de clínica: fica fora da métrica de envios.
@@ -668,6 +720,12 @@ async def processar_documento_async_api(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Exames obrigatórios devem ser um array JSON válido."
         )
+
+    # O que `refazer_envio` precisa e não está no resto do metadata nem no nome do arquivo guardado.
+    dados_da_retomada = {
+        "exames_obrigatorios": exames_obrigatorios_list,
+        "origem": ORIGEM_MEDICO if do_medico else None,
+    }
 
     # Deduplicação persistente (DB) e in-memory
     dedup_window = int(os.getenv("UPLOAD_DEDUP_WINDOW_SECONDS", "0"))
@@ -779,7 +837,7 @@ async def processar_documento_async_api(
                 logger.warning(
                     "[REQUEST-ASYNC] Upload duplicado ignorado (job=%s filename=%s)",
                     existing[1],
-                    arquivo.filename,
+                    mask_filename(arquivo.filename),
                 )
                 return {
                     "job_id": existing[1],
@@ -797,6 +855,7 @@ async def processar_documento_async_api(
                     "uploaded_by_user_id": current_user.id,
                     "uploaded_by_user_email": current_user.email,
                     "clinic_id": current_user.clinic_id,
+                    **dados_da_retomada,
                 }
             )
             _RECENT_UPLOADS[dedup_key] = (now, job_id)
@@ -810,6 +869,7 @@ async def processar_documento_async_api(
                 "uploaded_by_user_id": current_user.id,
                 "uploaded_by_user_email": current_user.email,
                 "clinic_id": current_user.clinic_id,
+                **dados_da_retomada,
             }
         )
 
@@ -914,7 +974,7 @@ async def process_document_background(
             uploaded_by_user_id,
             uploaded_by_user_email,
             clinic_id,
-            filename,
+            mask_filename(filename),
         )
         await job_manager.start_job(job_id)
         do_medico = origem == ORIGEM_MEDICO
@@ -961,6 +1021,16 @@ async def process_document_background(
                     job_id, type(reaproveitar_error).__name__,
                 )
                 resultado, layout = None, None
+
+        # O original pode ter sido ordenado por uma regra anterior: refaz só a ordem.
+        if resultado is not None and settings.REORDENAR_PAGINAS_NO_ENVIO and not do_medico:
+            try:
+                refeito = await asyncio.to_thread(reordenacao_paginas.refazer, resultado, layout, file_content)
+                if refeito is not None:
+                    resultado, layout = refeito
+                    logger.info("[JOB %s] Ordem das páginas refeita no reaproveitamento", job_id)
+            except Exception as erro_ordem:
+                logger.warning("[JOB %s] Ordem das páginas não refeita: %s", job_id, type(erro_ordem).__name__)
 
         # Processar documento
         if resultado is None:
@@ -1153,7 +1223,7 @@ async def consultar_brmed_api(
                 resultado.get("error_type"),
                 "***" if cpf else None,
                 "***" if passaporte else None,
-                cnpj,
+                mask_identifier(cnpj),
                 resultado["erro"],
             )
             if resultado.get("http_status") in (400, 404):

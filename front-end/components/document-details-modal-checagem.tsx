@@ -21,10 +21,10 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { FieldCheck, OutraPessoa, ProcessResult, TabelaComparacaoItem } from "@/types/process"
 import type { ConferenciaDivergencia, DivergenciaPagina } from "@/types/localizacao"
 import { ParametroLido } from "@/types/normalidade"
-import { motivoDataAntiga, motivoDataDivergente, ordenarComparativo, semSeloComValorLido } from "@/components/exames-comparativo-table"
+import { motivoDataAntiga, motivoDataDivergente, ordenarComparativo, soNaListaComoNaoEncontrado } from "@/components/exames-comparativo-table"
 import { ComparacaoDetalhada, useNormalidade } from "@/components/comparacao-detalhada"
 import { ControleNavegacao, Destaque, VisualizadorPdf } from "@/components/visualizador-pdf"
-import { OrdemDasPaginas } from "@/components/ordem-das-paginas"
+import { AvisoOrdemNaoAplicada, OrdemDasPaginas } from "@/components/ordem-das-paginas"
 import { carregarTextoDocumento, useDivergenciasPagina, useLocalizacoes } from "@/hooks/use-localizacoes"
 import {
   AvisoDivergencia,
@@ -266,6 +266,11 @@ interface DocumentDetailsModalChecagemProps {
    * os botões; o PATCH da decisão é barrado no back-end por `require_checker`.
    */
   somenteLeitura?: boolean
+  /**
+   * Auditor (STC-1374): mesmo em somente leitura, Aprovar, Rejeitar e Avaliar IA
+   * aparecem e abrem o diálogo de feedback, que não deixa prosseguir.
+   */
+  verDecisao?: boolean
 }
 
 export function DocumentDetailsModalChecagem({
@@ -281,6 +286,7 @@ export function DocumentDetailsModalChecagem({
   documentLoading,
   onAvaliarIA,
   somenteLeitura = false,
+  verDecisao = false,
 }: DocumentDetailsModalChecagemProps) {
   // Atalho "clicar no exame e ir até ele no PDF". Os hooks vêm antes do
   // `return null` abaixo: a ordem deles não pode depender de haver documento.
@@ -475,9 +481,10 @@ export function DocumentDetailsModalChecagem({
   // da faixa subindo como na tabela), campos na da Checklist; à direita, as
   // ocorrências do trecho, quando há mais de uma (não no valor lido, que é um só).
   const fieldChecks = result.result.analysis_details?.field_checks ?? []
-  const tabela = semSeloComValorLido(
+  const tabela = soNaListaComoNaoEncontrado(
     Array.isArray(result.result.tabela_comparacao) ? result.result.tabela_comparacao : [],
     normalidade.fase === "pronta" ? normalidade.porExame : undefined,
+    result.result.brmed_result?.exames_obrigatorios,
   )
   // A pessoa achada no laudo de um exame aparece na linha do exame; as demais,
   // como item da Checklist de Campos.
@@ -616,7 +623,8 @@ export function DocumentDetailsModalChecagem({
   const conferido = Boolean(result.id) && conferidoEm === result.id
   const conferencia: ConferenciaDivergencia[] = outraPessoa.map((d) => ({ campo: d.campo, pagina: d.pagina }))
   const pedirDecisao = (decisao: "aprovado" | "rejeitado") => {
-    if (decisao === "aprovado" && outraPessoa.length) {
+    // O Auditor (STC-1374) não confere páginas: não vai aprovar, então vai direto ao diálogo de feedback.
+    if (decisao === "aprovado" && outraPessoa.length && !somenteLeitura) {
       if (!conferido) {
         setConferindo(true)
         return
@@ -891,6 +899,7 @@ export function DocumentDetailsModalChecagem({
                     </Button>
                   )}
                 </div>
+                <AvisoOrdemNaoAplicada reordenacao={result.result.reordenacao_paginas} />
                 <div className="h-[70vh] rounded-lg border bg-muted/20 overflow-hidden lg:h-auto lg:min-h-0 lg:flex-1">
                   {documentUrl && vistaDocumento === "ordem" && result.result.reordenacao_paginas ? (
                     <OrdemDasPaginas
@@ -1134,7 +1143,7 @@ export function DocumentDetailsModalChecagem({
                   Somente leitura
                 </span>
               )}
-              {!isPending && !somenteLeitura && onAvaliarIA && (
+              {!isPending && (!somenteLeitura || verDecisao) && onAvaliarIA && (
                 <Button
                   variant="outline"
                   onClick={() => {
@@ -1149,7 +1158,7 @@ export function DocumentDetailsModalChecagem({
                   Avaliar IA
                 </Button>
               )}
-              {isPending && !somenteLeitura && (
+              {isPending && (!somenteLeitura || verDecisao) && (
                 <>
                   <Button
                     variant="outline"
@@ -1212,28 +1221,19 @@ export function DocumentDetailsModalChecagem({
 }
 
 /**
- * Linha do documento de onde o nome de cada exame foi lido. O exame que só
- * aparece na lista de procedimentos do ASO vem primeiro, em âmbar, com o aviso
- * de que não há resultado no PDF. Documento antigo, sem `linha_origem`, não
- * mostra nada.
+ * Linha do documento de onde o nome de cada exame foi lido. O exame não
+ * encontrado fica fora, assim como o documento antigo, sem `linha_origem`.
  */
 function EvidenciasExames({ tabela }: { tabela?: TabelaComparacaoItem[] }) {
   const itens = (Array.isArray(tabela) ? tabela : [])
-    .filter((item) => item.linha_origem?.trim())
-    .sort((a, b) => Number(b.evidencia === "so_lista") - Number(a.evidencia === "so_lista"))
+    .filter((item) => item.status !== "faltante" && item.linha_origem?.trim())
   if (!itens.length) return null
   return (
     <div className="text-sm">
       <p className="font-medium">Exames</p>
       <ul className="list-disc ml-5">
         {itens.map((item, idx) =>
-          item.evidencia === "so_lista" ? (
-            <li key={`exame-${idx}`} className="text-yellow-500">
-              {item.exame} · Linha de origem:{" "}
-              <span className="font-mono break-words">{item.linha_origem?.trim()}</span>. Nenhum resultado
-              encontrado no PDF.
-            </li>
-          ) : item.data_antiga ? (
+          item.data_antiga ? (
             <li key={`exame-${idx}`} className="text-yellow-500">
               {item.exame} · Linha de origem:{" "}
               <span className="font-mono break-words">{item.linha_origem?.trim()}</span>.{" "}

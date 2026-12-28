@@ -192,6 +192,7 @@ class PostgresUserDatabase:
         self.engine = create_engine(
             self.database_url,
             echo=False,
+            hide_parameters=True,  # A mensagem de erro do SQLAlchemy traz os valores da consulta (nome, CPF, payload)
             pool_pre_ping=True,  # Verifica se a conexão está viva antes de usar
             pool_recycle=3600,   # Recicla conexões a cada hora (evita conexões stale)
             pool_size=5,         # Tamanho base do pool
@@ -299,6 +300,8 @@ class PostgresUserDatabase:
                 executar_ddl_idempotente(autocommit, "ALTER TYPE userrole ADD VALUE IF NOT EXISTS 'VIEWER'", em_transacao=False)
                 # Médico: tela Conduta Médica e regras de conduta; pode ser o único cargo.
                 executar_ddl_idempotente(autocommit, "ALTER TYPE userrole ADD VALUE IF NOT EXISTS 'MEDICO'", em_transacao=False)
+                # Auditor (STC-1374): vê tudo e não altera nada; é cargo único, então pode ser o principal.
+                executar_ddl_idempotente(autocommit, "ALTER TYPE userrole ADD VALUE IF NOT EXISTS 'AUDITOR'", em_transacao=False)
 
     def _ensure_user_columns(self) -> None:
         """Garante a coluna `roles` (migration 012) antes de qualquer consulta a users.
@@ -769,7 +772,7 @@ class PostgresUserDatabase:
     ) -> bool:
         """Mesma regra de `v1_jobs._can_access_job`: cada cargo soma um recorte."""
         metadata = job.get("metadata") if isinstance(job.get("metadata"), dict) else {}
-        if UserRole.ADMIN in papeis:
+        if UserRole.ADMIN in papeis or UserRole.AUDITOR in papeis:
             return True
         if (UserRole.SENDER in papeis or UserRole.MANAGER in papeis or UserRole.MEDICO in papeis) and user_id \
                 and metadata.get("uploaded_by_user_id") == user_id:
@@ -805,6 +808,47 @@ class PostgresUserDatabase:
                 .limit(limit)
             )
             return [self._model_to_job_dict(model) for model in query.all()]
+        finally:
+            session.close()
+
+    def tomar_jobs_interrompidos(self, *, criados_desde: datetime, criados_ate: datetime, mensagem: str) -> list[dict]:
+        """Jobs ativos deixados pelo processo anterior, já marcados como retomados (ver `services/retomada_envios`).
+
+        `retomadas` no metadata conta as vezes, e o `updated_at` novo tira o job da mira do watchdog.
+        """
+        session = self._get_session()
+        try:
+            models = (
+                session.query(JobModel)
+                .filter(JobModel.status.in_(["pending", "in_progress"]))
+                .filter(JobModel.created_at >= criados_desde, JobModel.created_at < criados_ate)
+                .order_by(JobModel.created_at.asc())
+                .with_for_update(skip_locked=True)
+                .all()
+            )
+            for model in models:
+                metadata = self._model_to_job_dict(model)["metadata"] or {}
+                metadata["retomadas"] = int(metadata.get("retomadas") or 0) + 1
+                model.metadata_json = json.dumps(metadata, ensure_ascii=False)
+                model.status = "pending"
+                model.message = mensagem
+                model.updated_at = datetime.utcnow()
+            session.commit()
+            return [self._model_to_job_dict(model) for model in models]
+        finally:
+            session.close()
+
+    def documento_do_arquivo(self, file_path: str, desde: datetime) -> Optional[Document]:
+        """O documento gravado a partir deste PDF guardado, enviado de `desde` em diante."""
+        session = self._get_session()
+        try:
+            model = (
+                session.query(DocumentModel)
+                .filter(DocumentModel.uploaded_at >= desde, DocumentModel.file_path == file_path)
+                .order_by(DocumentModel.uploaded_at.asc())
+                .first()
+            )
+            return self._model_to_document(model) if model else None
         finally:
             session.close()
 

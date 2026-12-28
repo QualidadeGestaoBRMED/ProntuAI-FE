@@ -702,16 +702,17 @@ Triglicérides
 < 115 mg/dL"""
 
 
-@pytest.mark.parametrize("tabela,hdl", [(_TABELA_ROTULO_ANTES, (40, None, False)), (_TABELA_ROTULO_DEPOIS, None)])
-def test_lipidograma_sabin_tabela_longe_do_valor(tabela, hdl):
+@pytest.mark.parametrize("tabela,hdl,ldl", [(_TABELA_ROTULO_ANTES, (40, None, False), (None, 115, True)),
+                                            (_TABELA_ROTULO_DEPOIS, None, None)])
+def test_lipidograma_sabin_tabela_longe_do_valor(tabela, hdl, ldl):
     # O gráfico do histórico entre os valores e a tabela: ela fica ~2.000 letras adiante.
     md = _SABIN_LIPIDES.format(grafico="\n".join(f"{100 + i}\n24/09/21 07:00:40" for i in range(80)), tabela=tabela)
     lidas = ne.ler_valores(md)
     assert (lidas["colesterol"].faixa, ne.classificar(lidas["colesterol"])) == ((None, 190, True), ne.ACIMA)
     assert (lidas["triglic"].faixa, ne.classificar(lidas["triglic"])) == ((None, 150, True), ne.NORMAL)
     assert lidas["hdl"].faixa == hdl
-    # LDL: meta por risco cardiovascular, sem um normal.
-    assert lidas["ldl"].faixa is None
+    # LDL: meta por risco cardiovascular, sem um normal; 148 passa até da meta do risco baixo (23/12/2026).
+    assert lidas["ldl"].faixa == ldl
 
 
 # ---------------------------------------------------------------------------
@@ -1728,3 +1729,164 @@ def test_faixa_por_idade_com_varias_linhas(primeira, idade, esperada):
 def test_glicada_com_o_corte_longe_do_valor():
     md = "HEMOGLOBINA GLICADA\nResultado: 5,8 %\n" + "texto do laboratorio " * 20 + "\nNormal: menor que 5,7%\n"
     assert ne.ler_valores(md)["hba1c"].faixa.maximo == 5.7
+
+
+# ── Bateria de 30 documentos (23/12/2026): faixa impressa fora do lugar de sempre ──
+
+@pytest.mark.parametrize("chave, sexo, idade, texto, valor, faixa, situacao", [
+    # O "+" de "19 anos +" some na normalização.
+    ("tgp", "M", 40, "TGP - ALANINA AMINOTRANSFERASE\nMaterial: Soro\nResultado\nValores de referência\n56 U/L\n"
+     "Resultados anteriores\n19 anos +: 10 a 49 U/L\n", 56, (10, 49), "acima"),
+    ("tgp", "M", 40, "ALANINA AMINOTRANSFERASE - TGP\nResultado: 43,6 UI/mL\nValores de Referência:\n"
+     "Homens: inferior a 42,0 U/L\nMulheres: inferior a 32,0 U/L\n", 43.6, (None, 42), "acima"),
+    # O adulto na linha de cima do nome, a criança na de baixo do valor.
+    ("colesterol", "M", 40, "Adultos (acima de 20 anos): Inferior a 190 mg/dL\nCOLESTEROL TOTAL\n199 mg/dL\n"
+     "Crianças e adolescentes: Inferior a 170 mg/dL\n", 199, (None, 190), "acima"),
+    ("creatinina", "M", 40, "1,11 mg/dL\nAdulto: 0,60 a 1,30 mg/dL\nCREATININA\nCriança: 0 a 1 semana: 0,60 a 1,30 mg/dL\n",
+     1.11, (0.6, 1.3), "normal"),
+    # A tabela depois de todos os resultados do lipidograma.
+    ("hdl", "F", 40, "LIPIDOGRAMA\nColesterol total: 168 mg/dL\nTriglicérides: 115 mg/dL\nColesterol HDL: 35 mg/dL\n"
+     "Colesterol LDL: 110 mg/dL\nValores referenciais desejáveis\nColesterol total\nCom ou sem jejum: inferior a 190 mg/dL\n"
+     "Colesterol HDL\nCom ou sem jejum: superior a 40 mg/dL\nTriglicérides\nCom jejum: inferior a 150 mg/dL\n"
+     "Para crianças e adolescentes\n", 35, (40, None), "abaixo"),
+    ("triglic", "M", 40, "TRIGLICERÍDEOS\n109,0 mg/dL\nReferência: 150 Desejável\n150 200 Limítrofe\n", 109, (None, 150), "normal"),
+    ("tsh", "F", 40, "TSH ULTRA SENSIVEL\nResultado: 5,77 microUI/mL\nValores de referência\n"
+     "Crianças: de 1 a 23 meses: de 0,62 a 7,55 microUI/mL\nde 13 a 18 anos: de 0,42 a 5,23 microUI/mL\n"
+     "Adultos: de 0,35 a 4,94 microUI/mL\nGestantes: primeiro trimestre: de 0,13 a 4,16 microUI/mL\n", 5.77, (0.35, 4.94), "acima"),
+    ("ureia", "M", 40, "UREIA\n1 a 13 anos: 8 a 36\nMétodo: Automatizado\nAdultos: 15 a 45\nResultado: 36 mg/dL\n", 36, (15, 45), "normal"),
+    # O resultado entre a linha do homem e a da mulher.
+    ("tgp", "M", 40, "ALANINA AMINOTRANSFERASE - TGP\nHomem: Inferior a 45 U/L\nResultado: 36 U/L\nMulher: Inferior a 34 U/L\n",
+     36, (None, 45), "normal"),
+    ("tgp", "F", 40, "ALANINA AMINOTRANSFERASE - TGP\nHomem: Inferior a 45 U/L\nResultado: 36 U/L\nMulher: Inferior a 34 U/L\n",
+     36, (None, 34), "acima"),
+    ("fosfatase_alcalina", "M", 40, "FOSFATASE ALCALINA\nResultado: 58 U/L\nMulher: 49 a 232 U/L\nHomem: 61 a 232 U/L\n"
+     "Criança: até 15 anos: < 488 U/L\nde 15 a 17 anos: < 366 U/L\n", 58, (61, 232), "abaixo"),
+])
+def test_faixa_impressa_fora_do_lugar(chave, sexo, idade, texto, valor, faixa, situacao):
+    lida = ne.ler_valores(texto, sexo, idade)[chave]
+    assert (lida.valor, lida.faixa.minimo, lida.faixa.maximo, ne.classificar(lida)) == (valor, *faixa, situacao)
+
+
+def test_hemograma_com_a_faixa_uma_linha_abaixo():
+    md = """HEMOGRAMA COMPLETO
+Leucócitos 9.200 /mm3 4.000 - 11.000
+Neut. Segmentados 56 % 5.152 /mm3 40.0 - 70.0
+Linfócitos Típicos 1.700 8.000
+37 % 3.404 /mm3 20.0 - 40.0
+Linfócitos Atípicos 900 - 2.900
+0 % 0 /mm3 0.0 - 0.0
+"""
+    lidas = ne.ler_valores(md, "F", 40)
+    assert (lidas["linfocitos_abs"].valor, lidas["linfocitos_abs"].faixa.maximo) == (3404, 2900)
+    assert ne.classificar(lidas["segmentados_abs"]) == "normal"
+
+
+@pytest.mark.parametrize("percentual, esperado", [("18", 8), ("8", 8)])
+def test_monocito_com_digito_a_mais(percentual, esperado):
+    """A contagem (256 de 3.200) e a soma dizem 8%; o OCR pôs um 1 na frente."""
+    md = f"""HEMOGRAMA COMPLETO
+Leucócitos 3.200 /mm3 3.600 a 12.000 /mm3
+Segmentados 39 % 1.248 /mm3 40 a 75 % 1.440 a 9.000 /mm3
+Eosinófilos 1 % 32 /mm3 1 a 5 % 36 a 600 /mm3
+Basófilos 1 % 32 /mm3 0 a 2 % 0 a 240 /mm3
+Linfócitos 51 % 1.632 /mm3 20 a 45 % 720 a 5.400 /mm3
+Monócitos {percentual} % 256 /mm3 1 a 12 % 36 a 1.440 /mm3
+"""
+    lidas = ne.ler_valores(md, "M", 40)
+    assert (lidas["monocitos"].valor, lidas["monocitos_abs"].valor) == (esperado, 256)
+
+
+def test_monocito_alto_de_verdade_continua_alto():
+    md = """HEMOGRAMA COMPLETO
+Leucócitos 3.200 /mm3 3.600 a 12.000 /mm3
+Segmentados 39 % 1.248 /mm3 40 a 75 % 1.440 a 9.000 /mm3
+Eosinófilos 1 % 32 /mm3 1 a 5 % 36 a 600 /mm3
+Basófilos 1 % 32 /mm3 0 a 2 % 0 a 240 /mm3
+Linfócitos 41 % 1.312 /mm3 20 a 45 % 720 a 5.400 /mm3
+Monócitos 18 % 576 /mm3 1 a 12 % 36 a 1.440 /mm3
+"""
+    assert ne.classificar(ne.ler_valores(md, "M", 40)["monocitos"]) == "acima"
+
+
+def test_sexo_das_opcoes_do_formulario_nao_e_o_do_paciente():
+    assert ne._sexo_do_documento("DATA DE NASCIMENTO SEXO F M X PROFISSAO") is None
+    assert ne._sexo_do_documento("SEXO F M X PROFISSAO PEDIDO 1 SEXO MASCULINO RG") == "M"
+
+
+def test_atestado_sem_patogenos_da_lista_e_negativo():
+    md = """Atesto que os exames de coprocultura e parasitológico de fezes não apresentaram nenhum dos patógenos da tabela abaixo:
+PARASITOLÓGICO DE FEZES
+Entamoeba histolytica
+Giardia lamblia
+"""
+    lida = ne.ler_valores(md).get("parasitologico")
+    assert lida is None or ne.classificar(lida) == "normal"
+
+
+def test_ala_com_as_duas_referencias_usa_a_mais_rigida():
+    md = """ACIDO DELTA AMINOLEVULINICO
+Resultado: 5,2 mg/g de creatinina
+Valor de referência: 4,5 mg/g de creatinina
+IBE/SC - Exposição a chumbo: 10 mg/g de creatinina
+"""
+    lida = ne.ler_valores(md)["ibe_ala"]
+    assert (lida.faixa.maximo, ne.classificar(lida)) == (4.5, "acima")
+
+
+def test_orto_cresol_com_o_resultado_depois_do_rotulo_da_referencia():
+    md = """ORTO-CRESOL
+Resultado
+Valores de referência
+< 0,10 mg/g creatinina
+Pessoas expostas a tolueno
+Valor do IBE/EE: até 0,30 mg/g de creatinina
+"""
+    lida = ne.ler_valores(md)["ibe_orto_cresol"]
+    assert (lida.faixa.maximo, ne.classificar(lida)) == (0.3, "normal")
+
+
+@pytest.mark.parametrize("valor, situacao", [(142, "acima"), (130, "acima"), (122, "sem_referencia")])
+@pytest.mark.parametrize("modelo", [
+    "COLESTEROL LDL\n{} mg/dL\nValores de meta terapêutica conforme avaliação de risco cardiovascular\n"
+    "Categoria de risco:\nBaixo: Inferior a 130 mg/dL\nIntermediário: Inferior a 100 mg/dL\nAlto: Inferior a 70 mg/dL\n",
+    "Categoria de risco:\nBaixo: Inferior a 130 mg/dL\nIntermediário: Inferior a 100 mg/dL\nLDL COLESTEROL\n{} mg/dL\n"
+    "Alto: Inferior a 70 mg/dL\nCategoria de risco:\nBaixo: Inferior a 160 mg/dL\nCOLESTEROL NAO HDL\n157,00 mg/dL\n",
+])
+def test_ldl_acima_ate_da_meta_do_risco_baixo(modelo, valor, situacao):
+    """Quem passa da meta mais folgada está acima em qualquer categoria; abaixo dela, depende do risco."""
+    assert ne.classificar(ne.ler_valores(modelo.format(valor), "M", 40)["ldl"]) == situacao
+
+
+def test_meta_do_colesterol_nao_hdl_nao_e_a_do_ldl():
+    md = "COLESTEROL LDL\n150 mg/dL\nCOLESTEROL NAO HDL\n170 mg/dL\nCategoria de risco:\nBaixo: Inferior a 160 mg/dL\n"
+    assert ne.classificar(ne.ler_valores(md, "M", 40)["ldl"]) == "sem_referencia"
+
+
+def test_bastonetes_zero_com_faixa_zero_a_zero():
+    md = """HEMOGRAMA COMPLETO
+Leucócitos 9.200 /mm3 4.000 a 10.000 /mm3
+Bastonetes {} % {} /mm3 0,0 % - 0,0 cels/mm3
+Segmentados 52,0 % 4784 /mm3 40,0 a 70,0 % 1.300 a 6.000 cels/mm3
+"""
+    lidas = ne.ler_valores(md.format("0,0", "0"), "M", 40)
+    assert [ne.classificar(lidas[c]) for c in ("bastonetes", "bastonetes_abs")] == ["normal", "normal"]
+    lidas = ne.ler_valores(md.format("2,0", "184"), "M", 40)
+    assert ne.classificar(lidas["bastonetes"]) != "normal"
+
+
+def test_basofilos_sem_o_zero_da_faixa_e_monocitos_com_o_teto_mal_lido():
+    md = """HEMOGRAMA COMPLETO
+LEUCÓCITOS 5020 /mm3 4 a 120 anos: 3.600 a 12.000 /mm3
+BASÓFILOS 0,3 /% 15 /mm3 0 2% 200/mm3
+MONÓCITOS 6,3 /% 316 /mm3 2 10% 300/mm3
+"""
+    lidas = ne.ler_valores(md, "M", 40)
+    assert (lidas["basofilos_abs"].valor, lidas["basofilos_abs"].faixa.maximo) == (15, 200)
+    assert ne.classificar(lidas["monocitos_abs"]) == "sem_referencia"
+
+
+@pytest.mark.parametrize("resultado, situacao", [("0,1 g/L", "acima"), ("0,05 g/L", "normal"), ("1,2 g/L", "acima")])
+def test_etanol_em_gramas_por_litro_contra_mg_por_dl(resultado, situacao):
+    """0,1 g/L são 10 mg/dL, e negativo é menor que 10."""
+    md = f"ETANOL - (Alcool)\nMétodo: Imunoenzimático\nResultado: {resultado}\nValor de Referência: Negativo: Menor que 10 mg/dL\n"
+    assert ne.classificar(ne.ler_valores(md)["ibe_etanol"]) == situacao

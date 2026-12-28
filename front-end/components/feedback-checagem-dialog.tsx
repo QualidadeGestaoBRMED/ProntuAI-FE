@@ -94,6 +94,11 @@ type Props = {
    * em caso de falha: o diálogo fica aberto com tudo marcado.
    */
   onConfirmarDecisao?: (dados: DecisaoConfirmada) => Promise<void>;
+  /**
+   * Auditor (STC-1374): vê o diálogo inteiro, mas não aprova, não rejeita e não
+   * salva parecer. O back-end recusa a escrita de qualquer forma.
+   */
+  somenteLeitura?: boolean;
 };
 
 /** Para comparar nomes de exame: sem caixa, sem acento, sem espaço sobrando. */
@@ -209,6 +214,11 @@ export function examesDoResultado(r?: DocumentProcessingResult | null): ExamePre
  * Erro de negócio ou técnico (paciente não encontrado, CNPJ inválido, expedição
  * em aberto) é rejeição sem comparação: 347 dos 628 motivos de rejeição
  * gravados no dev eram essa mensagem copiada.
+ *
+ * Sem exame faltante ela ainda rejeita por laudo de outra pessoa, coleta antiga
+ * ou sinais vitais impossíveis (`decisao_da_ia` em `workflow_service.py`; motivo
+ * novo lá entra aqui). Lendo só os faltantes, o modal dizia "A IA aprovou" e já
+ * vinha com "Acertou" marcado para quem liberava contra o alerta (23/12/2026).
  */
 export function decisaoDaIA(r?: DocumentProcessingResult | null): DecisaoIA {
   const erro = [r?.erro, r?.error, r?.business_error?.message].find(
@@ -223,6 +233,12 @@ export function decisaoDaIA(r?: DocumentProcessingResult | null): DecisaoIA {
       motivo: `Faltou: ${juntarNomes(faltantes.map(nomeLegivel))}.`,
       faltantes,
     };
+  }
+  const v = r?.validation_result;
+  if (v?.outra_pessoa || v?.data_antiga || v?.sinais_vitais) {
+    // Documento gravado antes da correção do motivo traz a frase de liberação na frente.
+    const motivo = (r?.decisao_final ?? "").replace(/^Todos os exames.*?Liberação concedida\.\s*/, "").trim();
+    return { decisao: "rejeitado", comparou: true, motivo: motivo || "Apontou um problema no documento.", faltantes: [] };
   }
   const exigidos = textos(r?.brmed_result?.exames_obrigatorios).length;
   return {
@@ -329,7 +345,7 @@ function Marca({ ativa }: { ativa: boolean }) {
  * Enquanto está aberto o cronômetro de revisão fica pausado, então o tempo de
  * responder não entra no `review_active_ms` (ver docs/tempo-de-revisao-desenho.md).
  */
-export function FeedbackChecagemDialog({ alvo, onClose, onConfirmarDecisao }: Props) {
+export function FeedbackChecagemDialog({ alvo, onClose, onConfirmarDecisao, somenteLeitura = false }: Props) {
   // O último alvo aberto, para desenhar a tela enquanto ela SOME. Quem fecha
   // zera `alvo` na hora, mas o Radix ainda anima a saída por ~200ms; sem isto,
   // nesse intervalo o título e as perguntas trocavam no meio do fade.
@@ -612,6 +628,7 @@ export function FeedbackChecagemDialog({ alvo, onClose, onConfirmarDecisao }: Pr
   }
 
   async function confirmar() {
+    if (somenteLeitura) return;
     const parecer = montarParecer();
     if (!alvo || !parecer || pendencia) return;
     setSalvando(true);
@@ -1135,8 +1152,12 @@ export function FeedbackChecagemDialog({ alvo, onClose, onConfirmarDecisao }: Pr
             </p>
           )}
           <div className="flex flex-wrap items-center justify-end gap-2">
-            {pendencia && !carregando && (
-              <span className="mr-auto text-xs text-destructive">{pendencia}</span>
+            {somenteLeitura ? (
+              <span className="mr-auto text-xs font-medium text-muted-foreground">
+                Somente leitura: seu cargo vê o parecer, mas não aprova, não rejeita nem salva.
+              </span>
+            ) : (
+              pendencia && !carregando && <span className="mr-auto text-xs text-destructive">{pendencia}</span>
             )}
             <Button variant="ghost" onClick={onClose} disabled={salvando}>
               Cancelar
@@ -1144,7 +1165,7 @@ export function FeedbackChecagemDialog({ alvo, onClose, onConfirmarDecisao }: Pr
             <Button
               id="feedback-confirmar"
               onClick={confirmar}
-              disabled={salvando || carregando || Boolean(pendencia)}
+              disabled={somenteLeitura || salvando || carregando || Boolean(pendencia)}
               // Mesmas cores dos botões do modal de detalhes. `variant="destructive"`
               // não serve — neste tema ele é âmbar, e o "Rejeitar" saía alaranjado.
               className={
