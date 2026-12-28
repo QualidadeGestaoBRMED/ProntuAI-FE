@@ -48,14 +48,6 @@ _SQL = text("""
 """)
 
 
-def _reordenacao(document) -> dict | None:
-    """O `reordenacao_paginas` gravado no resultado do processamento (só a staging reordena no envio)."""
-    # `get_document_by_id` já devolve o resultado como dict, não como texto.
-    payload = document.result_payload
-    r = payload.get("reordenacao_paginas") if isinstance(payload, dict) else None
-    return r if isinstance(r, dict) else None
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                      epilog="Sem --aplicar não grava nada.")
@@ -85,11 +77,6 @@ def main() -> int:
             layout = user_db.get_document_layout(document_id)
             if document is None or not layout:
                 contagem["sem documento ou sem layout"] += 1
-                continue
-            # Reordenado sem regravar o PDF: o arquivo não está na numeração do layout.
-            reordenacao = _reordenacao(document)
-            if isinstance(reordenacao, dict) and reordenacao.get("alterada") and not reordenacao.get("arquivo_reordenado"):
-                contagem["páginas fora da ordem do layout"] += 1
                 continue
             marca_oit_imagem.anotar_layout(layout, file_path, document.ocr_markdown or "")
             marca = (layout.get("marcas") or {}).get("oit_1b")
