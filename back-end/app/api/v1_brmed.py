@@ -92,28 +92,24 @@ def _reordenar_arquivo_guardado(stored_path: str | None, resultado: dict, job_id
     do layout. Vale também para o reaproveitamento do mesmo arquivo: o layout
     reaproveitado já está na ordem do original.
 
-    O arquivo como chegou fica ao lado, com o prefixo `original_` (decisão de
-    18/12/2026, a rever: dobra o disco dos reordenados e o arquivamento só leva
-    o `file_path`).
+    Só o reordenado fica guardado (decisão de 28/12/2026): as páginas são as
+    mesmas, e a ordem de chegada se reconstrói pelo `ordem` do payload.
     """
     reordenacao = resultado.get("reordenacao_paginas") if isinstance(resultado, dict) else None
     if not stored_path or not isinstance(reordenacao, dict) or not reordenacao.get("alterada"):
         return
     reordenacao.pop("reordenar_na_leitura", None)  # reaproveitado de um envio em que a gravação falhou
-    criados: list[Path] = []
+    provisorio = None
     reordenado = None
     try:
         with open(stored_path, "rb") as arquivo:
             conteudo = arquivo.read()
         reordenado = reordenacao_paginas.reordenar_pdf(conteudo, reordenacao["ordem"])
         destino = Path(stored_path)
-        original = destino.with_name(f"original_{destino.name}")
         provisorio = destino.with_name(f".{destino.name}.reordenando")
-        criados = [original, provisorio]
-        original.write_bytes(conteudo)
         provisorio.write_bytes(reordenado)
         os.replace(provisorio, destino)
-        reordenacao["arquivo_original"] = original.name
+        reordenacao.pop("arquivo_original", None)  # reaproveitado de um envio que ainda guardava os dois
         reordenacao["arquivo_reordenado"] = True
         logger.info("[JOB %s] PDF regravado com as páginas reordenadas", job_id)
     except Exception as erro:
@@ -126,9 +122,9 @@ def _reordenar_arquivo_guardado(stored_path: str | None, resultado: dict, job_id
             reordenacao["reordenar_na_leitura"] = True
         else:
             reordenacao["arquivo_reordenado"] = False
-        # O arquivo guardado continua o que chegou: a cópia e o provisório sobrariam sem ninguém apontar para eles.
-        for sobra in criados:
-            sobra.unlink(missing_ok=True)
+        # O arquivo guardado continua o que chegou: o provisório sobraria sem ninguém apontar para ele.
+        if provisorio is not None:
+            provisorio.unlink(missing_ok=True)
         logger.error("[JOB %s] Falha ao regravar o PDF reordenado: %s", job_id, type(erro).__name__)
 
 
@@ -287,10 +283,8 @@ def refazer_envio(job: Job) -> None:
         logger.info("[JOB %s] Documento %s já estava gravado: job concluído na retomada", job.job_id, documento.id)
         return
 
-    # Interrompido depois de regravar as páginas em outra ordem: volta ao PDF como chegou.
-    original = guardado.with_name(f"original_{guardado.name}")
-    if original.exists():
-        os.replace(original, guardado)
+    # Interrompido depois de regravar as páginas em outra ordem, o guardado já é o reordenado: o OCR o lê de novo
+    # e a classificação chega à mesma ordem.
     if not guardado.exists():
         raise EnvioNaoRetomavel("PDF não encontrado")
 

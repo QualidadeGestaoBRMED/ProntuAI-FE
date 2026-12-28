@@ -107,13 +107,12 @@ def test_job_terminado_e_job_antigo_ficam_de_fora(pasta, processados):
     assert user_db.get_job_record(antigo)["status"] == "in_progress"  # o watchdog encerra
 
 
-def test_paginas_ja_reordenadas_voltam_ao_pdf_como_chegou(pasta, processados):
+def test_paginas_ja_reordenadas_sao_processadas_como_estao(pasta, processados):
     job_id = _job()
     (pasta / f"{job_id}_Laudo_Jo_o.pdf").write_bytes(b"%PDF reordenado")
-    (pasta / f"original_{job_id}_Laudo_Jo_o.pdf").write_bytes(b"%PDF como chegou")
     _retomar()
-    assert processados[0]["conteudo"] == b"%PDF como chegou"
-    assert (pasta / f"{job_id}_Laudo_Jo_o.pdf").read_bytes() == b"%PDF como chegou"
+    assert processados[0]["conteudo"] == b"%PDF reordenado"
+    assert [p.name for p in pasta.iterdir()] == [f"{job_id}_Laudo_Jo_o.pdf"]
 
 
 def test_documento_ja_gravado_nao_e_refeito(pasta, processados):

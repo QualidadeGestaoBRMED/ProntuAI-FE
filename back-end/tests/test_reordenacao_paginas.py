@@ -174,17 +174,18 @@ def _v1_brmed():
     return importlib.import_module("app.api.v1_brmed")
 
 
-def test_arquivo_guardado_e_regravado_na_ordem_e_o_original_fica_ao_lado(tmp_path):
+def test_so_o_arquivo_reordenado_fica_guardado(tmp_path):
     guardado = tmp_path / "job_exame.pdf"
     guardado.write_bytes(_pdf(3))
-    resultado = {"reordenacao_paginas": {"alterada": True, "ordem": [3, 1, 2]}}
+    # Reaproveitado de um envio que ainda guardava a cópia do original.
+    resultado = {"reordenacao_paginas": {"alterada": True, "ordem": [3, 1, 2], "arquivo_original": "original_x.pdf"}}
 
     _v1_brmed()._reordenar_arquivo_guardado(str(guardado), resultado, "job")
 
     assert _paginas_do_pdf(guardado.read_bytes()) == [3, 1, 2]
-    assert _paginas_do_pdf((tmp_path / "original_job_exame.pdf").read_bytes()) == [1, 2, 3]
+    assert [p.name for p in tmp_path.iterdir()] == ["job_exame.pdf"]
     assert resultado["reordenacao_paginas"]["arquivo_reordenado"] is True
-    assert resultado["reordenacao_paginas"]["arquivo_original"] == "original_job_exame.pdf"
+    assert "arquivo_original" not in resultado["reordenacao_paginas"]
 
 
 @pytest.mark.parametrize("resultado", [{}, {"reordenacao_paginas": None},
@@ -294,7 +295,7 @@ def _envio_anterior(paginas, ordem=None):
     if ordem:
         markdown = reordenacao_paginas.renumerar_markdown(markdown, ordem)
         linhas = reordenacao_paginas.renumerar_layout(linhas, ordem)
-        reordenacao = {"versao": 1, "alterada": True, "ordem": ordem, "tipos": [], "arquivo_original": "original_antigo.pdf"}
+        reordenacao = {"versao": 1, "alterada": True, "ordem": ordem, "tipos": []}
     # O laudo de outra pessoa é a audiometria, na posição em que ela ficou.
     audio = 1 + next(i for i, n in enumerate(ordem or range(1, len(paginas) + 1)) if "AUDIO" in paginas[n - 1][0].upper())
     resultado = {
