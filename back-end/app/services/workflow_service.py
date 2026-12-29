@@ -1054,6 +1054,347 @@ async def comparar_exames_openai(exames_ocr: list[str], exames_brnet: list[str])
 
 
 
+def aplicar_regras_do_laudo(
+    resultado_validacao: dict,
+    markdown_content: str,
+    exames_brnet: list[str],
+    cnpj_processado: Optional[str],
+    run_id: str,
+    contar_nas_metricas: bool = True,
+) -> dict[str, Any]:
+    """
+    Os ajustes determinísticos do veredito, depois da comparação: exame só citado, conteúdo do laudo, laboratório só na
+    lista, coleta antiga, kit VIX e sinais vitais. Muda `resultado_validacao` no lugar e devolve o que a resposta final
+    precisa saber. Só lê o texto local: nenhuma chamada à OpenAI, ao OCR ou ao BRNET.
+
+    Fora do fluxo do envio, é a análise da edição de páginas (`edicao_paginas`, STC-1411), que passa
+    `contar_nas_metricas=False` para o mesmo documento não contar duas vezes.
+    """
+    # Exame que o BRNET não pediu só fica na tabela, como extra, se estiver de fato no
+    # PDF; o que o documento apenas cita na lista do ASO sai (23/12/2026).
+    if not resultado_validacao.get("erro") and evidencia_laboratorio.HABILITADA:
+        try:
+            tirados = laudo_evidencia.tirar_nao_pedidos_sem_laudo(
+                resultado_validacao.get("exames_comparativo", []),
+                markdown_content or "",
+                _normalizar_busca,
+                lambda exame: validacao_service.foi_pedido(exame, exames_brnet),
+                exam_catalog_source.sinonimos_de,
+            )
+            _refazer_veredito(resultado_validacao)
+            if tirados:
+                _log_event("nao_pedidos_so_citados", run_id=run_id, exames=tirados)
+        except Exception as e:
+            # Só limpa a tabela: falha aqui não pode derrubar a validação.
+            logger.warning(f"[WORKFLOW] Exames não pedidos falhou: {type(e).__name__}: {e}")
+
+    # Corrige o veredito pelo conteúdo do laudo, sobre o markdown local. Fica depois
+    # da comparação para que nenhuma chamada nova à OpenAI seja feita.
+    if not resultado_validacao.get("erro") and (
+        settings.LAUDO_RECUPERAR_POR_CONTEUDO or settings.LAUDO_EXIGIR_EVIDENCIA
+    ):
+        comparativo_laudo = resultado_validacao.get("exames_comparativo", [])
+        mudancas_laudo = laudo_evidencia.ajustar_comparativo(
+            comparativo_laudo,
+            f" {_normalizar_busca(markdown_content or '')} ",
+            _normalizar_busca,
+            recuperar=settings.LAUDO_RECUPERAR_POR_CONTEUDO,
+            exigir_laudo=settings.LAUDO_EXIGIR_EVIDENCIA,
+        )
+        if mudancas_laudo:
+            _refazer_veredito(resultado_validacao)
+            _log_event("laudo_evidencia", run_id=run_id, mudancas=mudancas_laudo)
+
+    # Laboratório cujo nome só está na lista do ASO, sem resultado no PDF: o exame
+    # pedido vira faltante (23/12/2026). O não pedido já saiu acima.
+    if not resultado_validacao.get("erro") and evidencia_laboratorio.HABILITADA:
+        comparativo_lab = resultado_validacao.get("exames_comparativo", [])
+        markdown_busca = f" {_normalizar_busca(markdown_content or '')} "
+        try:
+            so_lista = evidencia_laboratorio.anotar_comparativo(
+                comparativo_lab, markdown_content or "", exam_catalog_source.sinonimos_de
+            )
+            if so_lista:
+                evidencia_laboratorio.reconhecer_pelo_valor_lido(comparativo_lab, markdown_content or "")
+                faltantes_lab = evidencia_laboratorio.resolver_so_lista(
+                    comparativo_lab,
+                    lambda exame: laudo_evidencia.evidencia_de_faltante(_normalizar_busca(exame), markdown_busca),
+                )
+                if faltantes_lab:
+                    _refazer_veredito(resultado_validacao)
+                    # Só nomes de exame: a linha de origem pode ter dado do paciente.
+                    _log_event("exames_so_lista", run_id=run_id, faltantes=faltantes_lab)
+            extras_repetidos = evidencia_laboratorio.descartar_extras_do_mesmo_resultado(
+                comparativo_lab, markdown_content or "", exam_catalog_source.sinonimos_de
+            )
+            if extras_repetidos:
+                _log_event("extras_mesmo_resultado", run_id=run_id, descartados=extras_repetidos)
+        except Exception as e:
+            # Falha aqui não pode derrubar a validação: fica o veredito da comparação.
+            logger.warning(f"[WORKFLOW] Evidência de laboratório falhou: {type(e).__name__}: {e}")
+
+    # Coleta muito anterior ao ASO: aviso no exame e rejeição pela IA (STC-991).
+    # Não muda faltantes nem confiança. Ver `data_exame`.
+    exames_data_antiga: list[str] = []
+    rejeitado_por_data = False
+    if not resultado_validacao.get("erro") and data_exame.HABILITADA:
+        try:
+            exames_data_antiga = data_exame.anotar_comparativo(
+                resultado_validacao.get("exames_comparativo", []),
+                markdown_content or "",
+                exam_catalog_source.sinonimos_de,
+            )
+        except Exception as e:
+            # Aviso é informativo: falha aqui não pode derrubar a validação.
+            logger.warning(f"[WORKFLOW] Aviso de data do exame falhou: {type(e).__name__}")
+            exames_data_antiga = []
+        if exames_data_antiga:
+            rejeitado_por_data = data_exame.REJEITA
+            if rejeitado_por_data:
+                _rejeitar_com_motivo(
+                    resultado_validacao,
+                    data_exame.motivo_rejeicao(resultado_validacao.get("exames_comparativo", [])),
+                )
+            if contar_nas_metricas:
+                metrics.AVISO_DATA_ANTIGA.add(1)
+            _log_event(
+                "exames_data_antiga",
+                run_id=run_id,
+                quantos=len(exames_data_antiga),
+                exames=exames_data_antiga,
+                rejeitado=rejeitado_por_data,
+            )
+
+    # Data do laudo longe da data do exame na lista do ASO: só aviso ao revisor (15/12/2026). Não muda status,
+    # decisão nem confiança. Ver `data_exame.anotar_divergencia_da_lista`.
+    if not resultado_validacao.get("erro") and data_exame.AVISO_LISTA:
+        try:
+            exames_data_divergente = data_exame.anotar_divergencia_da_lista(
+                resultado_validacao.get("exames_comparativo", []),
+                markdown_content or "",
+                exam_catalog_source.sinonimos_de,
+            )
+        except Exception as e:
+            logger.warning(f"[WORKFLOW] Aviso de data diferente da lista do ASO falhou: {type(e).__name__}")
+            exames_data_divergente = []
+        if exames_data_divergente:
+            _log_event(
+                "exames_data_divergente",
+                run_id=run_id,
+                quantos=len(exames_data_divergente),
+                exames=exames_data_divergente,
+            )
+
+    # Documento exigido pela empresa, fora da grade do BRNET: entra como faltante
+    # para o documento ir à checagem. Fica fora da `tabela_comparacao`, que é só
+    # dos exames exigidos. Ver `_falta_kit_vix`.
+    falta_kit_vix = not resultado_validacao.get("erro") and _falta_kit_vix(markdown_content or "", cnpj_processado)
+    if falta_kit_vix:
+        resultado_validacao["status_liberado"] = False
+        faltantes_exames = [
+            e["exame"] for e in resultado_validacao.get("exames_comparativo", []) if e.get("status") == "faltante"
+        ]
+        resultado_validacao["mensagem"] = (
+            f"Faltam exames obrigatórios: {', '.join(faltantes_exames)}. Falta também o {KIT_VIX_FALTANTE}."
+            if faltantes_exames
+            else f"Falta o {KIT_VIX_FALTANTE}, exigido pela empresa (grupo VIX)."
+        )
+        _log_event("kit_vix_ausente", run_id=run_id)
+
+    # Peso e altura impossíveis na ficha médica (trocados na digitação): vai à
+    # checagem com o aviso, sem mexer nos exames. Ver `sinais_vitais`.
+    sinais_impossiveis = None
+    if not resultado_validacao.get("erro"):
+        try:
+            sinais_impossiveis = sinais_vitais.incoerencia(markdown_content or "")
+        except Exception as e:
+            logger.warning(f"[WORKFLOW] Checagem de sinais vitais falhou: {type(e).__name__}")
+    if sinais_impossiveis:
+        resultado_validacao["status_liberado"] = False
+        mensagem = (resultado_validacao.get("mensagem") or "").strip()
+        resultado_validacao["mensagem"] = f"{mensagem} {sinais_vitais.motivo(sinais_impossiveis)}".strip()
+        _log_event("sinais_vitais_impossiveis", run_id=run_id)
+
+    return {
+        "exames_data_antiga": exames_data_antiga,
+        "rejeitado_por_data": rejeitado_por_data,
+        "falta_kit_vix": falta_kit_vix,
+        "sinais_impossiveis": sinais_impossiveis,
+    }
+
+
+def detalhar_analise(
+    resultado_validacao: dict,
+    markdown_content: str,
+    exames_enviados: list[str],
+    exames_brnet: list[str],
+    patient_name: Optional[str],
+    cpf_final: Optional[str],
+    run_id: str,
+    regras: dict[str, Any],
+    layout: Optional[dict] = None,
+    clinic_id: Optional[str] = None,
+    contar_nas_metricas: bool = True,
+) -> dict[str, Any]:
+    """
+    Checklist de campos, outra pessoa e confiança sobre o veredito já ajustado. `regras` é o que
+    `aplicar_regras_do_laudo` devolveu. Também roda na edição de páginas, que passa `contar_nas_metricas=False`: o
+    monitoramento da checagem mede o envio e fica de fora.
+    """
+    exames_data_antiga = regras["exames_data_antiga"]
+    falta_kit_vix = regras["falta_kit_vix"]
+    sinais_impossiveis = regras["sinais_impossiveis"]
+
+    linhas_markdown = _extrair_linhas_markdown(markdown_content or "")
+    analysis_details = {
+        "quality": _avaliar_qualidade(markdown_content or "", linhas_markdown),
+        "field_checks": _avaliar_campos(markdown_content or "", linhas_markdown, patient_name, cpf_final),
+        "match_confidence": _avaliar_confianca_exames(
+            resultado_validacao.get("exames_comparativo", []),
+            exames_enviados,
+            linhas_markdown
+        ),
+    }
+
+    # Alerta de dados de outra pessoa (laudo de outro colaborador anexado): grava
+    # para a tela do revisor, no exame cujo laudo traz a outra pessoa, e rejeita
+    # o documento (`_rejeitar_por_outra_pessoa`). Não muda faltantes nem
+    # confiança. Ver `identidade_laudo`.
+    outras_pessoas: list[dict] = []
+    rejeitado_por_outra_pessoa = False
+    if identidade_laudo.HABILITADA:
+        try:
+            linhas_texto = (markdown_content or "").splitlines()
+            outras_pessoas = identidade_laudo.pessoas_no_documento(
+                linhas_texto, cpf_final, patient_name, nomes_conhecidos=nomes_conhecidos.vocabulario()
+            )
+        except Exception as e:
+            # Alerta é informativo: falha aqui não pode derrubar a validação.
+            logger.warning(f"[WORKFLOW] Checagem de outra pessoa falhou: {type(e).__name__}")
+            outras_pessoas = []
+        if outras_pessoas:
+            try:
+                identidade_laudo.anotar_comparativo(
+                    resultado_validacao.get("exames_comparativo") or [],
+                    outras_pessoas,
+                    linhas_texto,
+                    _normalizar_busca,
+                    obter_sinonimos,
+                )
+            except Exception as e:
+                # Sem a ligação ao exame o aviso continua, na Checklist de Campos.
+                logger.warning(f"[WORKFLOW] Ligação do aviso de outra pessoa ao exame falhou: {type(e).__name__}")
+                for pessoa in outras_pessoas:
+                    pessoa["exames"] = []
+                for item in resultado_validacao.get("exames_comparativo") or []:
+                    if isinstance(item, dict):
+                        item.pop("outra_pessoa", None)
+            analysis_details["outra_pessoa"] = identidade_laudo.para_payload(outras_pessoas, linhas_texto)
+            rejeitado_por_outra_pessoa = not resultado_validacao.get("erro") and identidade_laudo.REJEITA
+            if rejeitado_por_outra_pessoa:
+                _rejeitar_por_outra_pessoa(resultado_validacao, outras_pessoas)
+            # Só a contagem: nome e CPF de terceiro não vão para o log.
+            _log_event(
+                "outra_pessoa",
+                run_id=run_id,
+                quantas=len(outras_pessoas),
+                so_nome=sum(1 for p in outras_pessoas if p["tipo"] == identidade_laudo.SO_NOME),
+                rejeitado=rejeitado_por_outra_pessoa,
+            )
+
+    # Monitoramento silencioso do clique no exame e do aviso de outra pessoa:
+    # nada na tela, só contagens no payload, no log e nas métricas. Ver
+    # `monitoramento_checagem`. Falha aqui não pode derrubar o processamento.
+    if monitoramento_checagem.HABILITADO and contar_nas_metricas:
+        try:
+            lido_no_ocr = {d.get("exame"): d.get("ocr_match") for d in analysis_details["match_confidence"]}
+            linhas_layout = layout_ocr.alinhar(markdown_content or "", layout) or []
+            clique = monitoramento_checagem.medir_clique(
+                linhas_layout,
+                [e.get("exame") for e in resultado_validacao.get("exames_comparativo") or []],
+                lambda exame: termos_do_exame(exame, lido_no_ocr.get(exame)),
+                _normalizar_busca,
+            )
+            avisos = monitoramento_checagem.confirmar_avisos(
+                outras_pessoas,
+                monitoramento_checagem.cpf_existe_no_banco,
+                lambda: monitoramento_checagem.nomes_da_clinica_no_banco(clinic_id),
+            )
+            for medida in clique:
+                metrics.CLIQUE_LAUDO.add(1, medida)
+            for medida in avisos:
+                metrics.AVISO_OUTRA_PESSOA.add(1, medida)
+            analysis_details["monitoramento"] = monitoramento_checagem.resumo(clique, avisos)
+            _log_event("monitoramento_checagem", run_id=run_id, **analysis_details["monitoramento"])
+        except Exception as e:
+            logger.warning(f"[WORKFLOW] Monitoramento da checagem falhou: {type(e).__name__}")
+    comparativo = resultado_validacao.get("exames_comparativo", [])
+    obrigatorios_total = len([e for e in comparativo if e.get("status") != "extra_no_ocr"])
+    obrigatorios_encontrados = len([e for e in comparativo if e.get("status") == "encontrado"])
+    cobertura_obrigatorios = (
+        obrigatorios_encontrados / obrigatorios_total
+        if obrigatorios_total
+        else 0.0
+    )
+    quality_score = analysis_details["quality"]["score"]
+    confiabilidade_score = round((quality_score * 0.4) + (cobertura_obrigatorios * 100 * 0.6))
+
+    # Guarda por contagem de páginas. Não muda o desfecho — o documento segue
+    # para o mesmo lugar —, só impede que a confiança afirme 100 num PDF que
+    # comprovadamente não cabe os laudos. Dos 16 rejeitados por exame faltante
+    # na semana de 05/10, quinze tinham confiança 100.
+    paginas_documento = _paginas_do_markdown(markdown_content or "")
+    poucas_paginas = _paginas_insuficientes(paginas_documento, len(exames_brnet or []))
+    if poucas_paginas:
+        confiabilidade_score = min(confiabilidade_score, TETO_CONFIANCA_POUCAS_PAGINAS)
+
+    confidence_details = {
+        "score": confiabilidade_score,
+        "quality_score": quality_score,
+        "mandatory_coverage": round(cobertura_obrigatorios, 4),
+        "mandatory_found": obrigatorios_encontrados,
+        "mandatory_total": obrigatorios_total,
+        # `None` significa "não foi possível contar", não "zero páginas".
+        "paginas": paginas_documento,
+        "paginas_insuficientes": poucas_paginas,
+    }
+    if falta_kit_vix:
+        confidence_details["kit_vix_ausente"] = True
+    if sinais_impossiveis:
+        confidence_details["sinais_vitais_impossiveis"] = True
+    if exames_data_antiga:
+        confidence_details["exames_data_antiga"] = exames_data_antiga
+    if poucas_paginas:
+        _log_event(
+            "paginas_insuficientes",
+            run_id=run_id,
+            paginas=paginas_documento,
+            exames_exigidos=len(exames_brnet or []),
+            score_limitado_a=confiabilidade_score,
+        )
+
+    # Sinal em observação: exame exigido sem evidência de laudo fora da página do
+    # ASO. NÃO entra no comparativo, na confiança nem no status — só é gravado,
+    # para ser comparado com o que os revisores apontam. Ver `_exames_sem_laudo`.
+    sem_laudo = _exames_sem_laudo(markdown_content or "", exames_brnet or [])
+    if sem_laudo is not None:
+        confidence_details["exames_sem_laudo"] = sem_laudo
+        _log_event(
+            "exames_sem_laudo",
+            run_id=run_id,
+            quantos=len(sem_laudo),
+            de=len(exames_brnet or []),
+            exames=sem_laudo[:20],
+        )
+
+    return {
+        "analysis_details": analysis_details,
+        "confidence_score": confiabilidade_score,
+        "confidence_details": confidence_details,
+        "rejeitado_por_outra_pessoa": rejeitado_por_outra_pessoa,
+    }
+
+
 async def _processar_documento_completo_impl(
     arquivo: UploadFile,
     exames_obrigatorios: list[str],
@@ -1460,149 +1801,11 @@ async def _processar_documento_completo_impl(
     )
     logger.info(f"[WORKFLOW] Validação concluída em {time.perf_counter() - t_validacao:.2f}s")
 
-    # Exame que o BRNET não pediu só fica na tabela, como extra, se estiver de fato no
-    # PDF; o que o documento apenas cita na lista do ASO sai (23/12/2026).
-    if not resultado_validacao.get("erro") and evidencia_laboratorio.HABILITADA:
-        try:
-            tirados = laudo_evidencia.tirar_nao_pedidos_sem_laudo(
-                resultado_validacao.get("exames_comparativo", []),
-                markdown_content or "",
-                _normalizar_busca,
-                lambda exame: validacao_service.foi_pedido(exame, exames_brnet),
-                exam_catalog_source.sinonimos_de,
-            )
-            _refazer_veredito(resultado_validacao)
-            if tirados:
-                _log_event("nao_pedidos_so_citados", run_id=run_id, exames=tirados)
-        except Exception as e:
-            # Só limpa a tabela: falha aqui não pode derrubar a validação.
-            logger.warning(f"[WORKFLOW] Exames não pedidos falhou: {type(e).__name__}: {e}")
-
-    # Corrige o veredito pelo conteúdo do laudo, sobre o markdown local. Fica depois
-    # da comparação para que nenhuma chamada nova à OpenAI seja feita.
-    if not resultado_validacao.get("erro") and (
-        settings.LAUDO_RECUPERAR_POR_CONTEUDO or settings.LAUDO_EXIGIR_EVIDENCIA
-    ):
-        comparativo_laudo = resultado_validacao.get("exames_comparativo", [])
-        mudancas_laudo = laudo_evidencia.ajustar_comparativo(
-            comparativo_laudo,
-            f" {_normalizar_busca(markdown_content or '')} ",
-            _normalizar_busca,
-            recuperar=settings.LAUDO_RECUPERAR_POR_CONTEUDO,
-            exigir_laudo=settings.LAUDO_EXIGIR_EVIDENCIA,
-        )
-        if mudancas_laudo:
-            _refazer_veredito(resultado_validacao)
-            _log_event("laudo_evidencia", run_id=run_id, mudancas=mudancas_laudo)
-
-    # Laboratório cujo nome só está na lista do ASO, sem resultado no PDF: o exame
-    # pedido vira faltante (23/12/2026). O não pedido já saiu acima.
-    if not resultado_validacao.get("erro") and evidencia_laboratorio.HABILITADA:
-        comparativo_lab = resultado_validacao.get("exames_comparativo", [])
-        markdown_busca = f" {_normalizar_busca(markdown_content or '')} "
-        try:
-            so_lista = evidencia_laboratorio.anotar_comparativo(
-                comparativo_lab, markdown_content or "", exam_catalog_source.sinonimos_de
-            )
-            if so_lista:
-                evidencia_laboratorio.reconhecer_pelo_valor_lido(comparativo_lab, markdown_content or "")
-                faltantes_lab = evidencia_laboratorio.resolver_so_lista(
-                    comparativo_lab,
-                    lambda exame: laudo_evidencia.evidencia_de_faltante(_normalizar_busca(exame), markdown_busca),
-                )
-                if faltantes_lab:
-                    _refazer_veredito(resultado_validacao)
-                    # Só nomes de exame: a linha de origem pode ter dado do paciente.
-                    _log_event("exames_so_lista", run_id=run_id, faltantes=faltantes_lab)
-            extras_repetidos = evidencia_laboratorio.descartar_extras_do_mesmo_resultado(
-                comparativo_lab, markdown_content or "", exam_catalog_source.sinonimos_de
-            )
-            if extras_repetidos:
-                _log_event("extras_mesmo_resultado", run_id=run_id, descartados=extras_repetidos)
-        except Exception as e:
-            # Falha aqui não pode derrubar a validação: fica o veredito da comparação.
-            logger.warning(f"[WORKFLOW] Evidência de laboratório falhou: {type(e).__name__}: {e}")
-
-    # Coleta muito anterior ao ASO: aviso no exame e rejeição pela IA (STC-991).
-    # Não muda faltantes nem confiança. Ver `data_exame`.
-    exames_data_antiga: list[str] = []
-    rejeitado_por_data = False
-    if not resultado_validacao.get("erro") and data_exame.HABILITADA:
-        try:
-            exames_data_antiga = data_exame.anotar_comparativo(
-                resultado_validacao.get("exames_comparativo", []),
-                markdown_content or "",
-                exam_catalog_source.sinonimos_de,
-            )
-        except Exception as e:
-            # Aviso é informativo: falha aqui não pode derrubar a validação.
-            logger.warning(f"[WORKFLOW] Aviso de data do exame falhou: {type(e).__name__}")
-            exames_data_antiga = []
-        if exames_data_antiga:
-            rejeitado_por_data = data_exame.REJEITA
-            if rejeitado_por_data:
-                _rejeitar_com_motivo(
-                    resultado_validacao,
-                    data_exame.motivo_rejeicao(resultado_validacao.get("exames_comparativo", [])),
-                )
-            metrics.AVISO_DATA_ANTIGA.add(1)
-            _log_event(
-                "exames_data_antiga",
-                run_id=run_id,
-                quantos=len(exames_data_antiga),
-                exames=exames_data_antiga,
-                rejeitado=rejeitado_por_data,
-            )
-
-    # Data do laudo longe da data do exame na lista do ASO: só aviso ao revisor (15/12/2026). Não muda status,
-    # decisão nem confiança. Ver `data_exame.anotar_divergencia_da_lista`.
-    if not resultado_validacao.get("erro") and data_exame.AVISO_LISTA:
-        try:
-            exames_data_divergente = data_exame.anotar_divergencia_da_lista(
-                resultado_validacao.get("exames_comparativo", []),
-                markdown_content or "",
-                exam_catalog_source.sinonimos_de,
-            )
-        except Exception as e:
-            logger.warning(f"[WORKFLOW] Aviso de data diferente da lista do ASO falhou: {type(e).__name__}")
-            exames_data_divergente = []
-        if exames_data_divergente:
-            _log_event(
-                "exames_data_divergente",
-                run_id=run_id,
-                quantos=len(exames_data_divergente),
-                exames=exames_data_divergente,
-            )
-
-    # Documento exigido pela empresa, fora da grade do BRNET: entra como faltante
-    # para o documento ir à checagem. Fica fora da `tabela_comparacao`, que é só
-    # dos exames exigidos. Ver `_falta_kit_vix`.
-    falta_kit_vix = not resultado_validacao.get("erro") and _falta_kit_vix(markdown_content or "", cnpj_processado)
-    if falta_kit_vix:
-        resultado_validacao["status_liberado"] = False
-        faltantes_exames = [
-            e["exame"] for e in resultado_validacao.get("exames_comparativo", []) if e.get("status") == "faltante"
-        ]
-        resultado_validacao["mensagem"] = (
-            f"Faltam exames obrigatórios: {', '.join(faltantes_exames)}. Falta também o {KIT_VIX_FALTANTE}."
-            if faltantes_exames
-            else f"Falta o {KIT_VIX_FALTANTE}, exigido pela empresa (grupo VIX)."
-        )
-        _log_event("kit_vix_ausente", run_id=run_id)
-
-    # Peso e altura impossíveis na ficha médica (trocados na digitação): vai à
-    # checagem com o aviso, sem mexer nos exames. Ver `sinais_vitais`.
-    sinais_impossiveis = None
-    if not resultado_validacao.get("erro"):
-        try:
-            sinais_impossiveis = sinais_vitais.incoerencia(markdown_content or "")
-        except Exception as e:
-            logger.warning(f"[WORKFLOW] Checagem de sinais vitais falhou: {type(e).__name__}")
-    if sinais_impossiveis:
-        resultado_validacao["status_liberado"] = False
-        mensagem = (resultado_validacao.get("mensagem") or "").strip()
-        resultado_validacao["mensagem"] = f"{mensagem} {sinais_vitais.motivo(sinais_impossiveis)}".strip()
-        _log_event("sinais_vitais_impossiveis", run_id=run_id)
+    # Corrige o veredito pelo texto local, sem chamada nova à OpenAI.
+    regras_laudo = aplicar_regras_do_laudo(
+        resultado_validacao, markdown_content, exames_brnet, cnpj_processado, run_id
+    )
+    falta_kit_vix = regras_laudo["falta_kit_vix"]
     await send_progress(90, "validacao", "Validação concluída, preparando resultado...")
     logger.info(f"[WORKFLOW] Validação concluída.")
     _log_event(
@@ -1618,147 +1821,19 @@ async def _processar_documento_completo_impl(
         elapsed_seconds=round(time.perf_counter() - t_validacao, 3),
     )
 
-    linhas_markdown = _extrair_linhas_markdown(markdown_content or "")
-    analysis_details = {
-        "quality": _avaliar_qualidade(markdown_content or "", linhas_markdown),
-        "field_checks": _avaliar_campos(markdown_content or "", linhas_markdown, patient_name, cpf_final),
-        "match_confidence": _avaliar_confianca_exames(
-            resultado_validacao.get("exames_comparativo", []),
-            exames_enviados,
-            linhas_markdown
-        ),
-    }
-
-    # Alerta de dados de outra pessoa (laudo de outro colaborador anexado): grava
-    # para a tela do revisor, no exame cujo laudo traz a outra pessoa, e rejeita
-    # o documento (`_rejeitar_por_outra_pessoa`). Não muda faltantes nem
-    # confiança. Ver `identidade_laudo`.
-    outras_pessoas: list[dict] = []
-    rejeitado_por_outra_pessoa = False
-    if identidade_laudo.HABILITADA:
-        try:
-            linhas_texto = (markdown_content or "").splitlines()
-            outras_pessoas = identidade_laudo.pessoas_no_documento(
-                linhas_texto, cpf_final, patient_name, nomes_conhecidos=nomes_conhecidos.vocabulario()
-            )
-        except Exception as e:
-            # Alerta é informativo: falha aqui não pode derrubar a validação.
-            logger.warning(f"[WORKFLOW] Checagem de outra pessoa falhou: {type(e).__name__}")
-            outras_pessoas = []
-        if outras_pessoas:
-            try:
-                identidade_laudo.anotar_comparativo(
-                    resultado_validacao.get("exames_comparativo") or [],
-                    outras_pessoas,
-                    linhas_texto,
-                    _normalizar_busca,
-                    obter_sinonimos,
-                )
-            except Exception as e:
-                # Sem a ligação ao exame o aviso continua, na Checklist de Campos.
-                logger.warning(f"[WORKFLOW] Ligação do aviso de outra pessoa ao exame falhou: {type(e).__name__}")
-                for pessoa in outras_pessoas:
-                    pessoa["exames"] = []
-                for item in resultado_validacao.get("exames_comparativo") or []:
-                    if isinstance(item, dict):
-                        item.pop("outra_pessoa", None)
-            analysis_details["outra_pessoa"] = identidade_laudo.para_payload(outras_pessoas, linhas_texto)
-            rejeitado_por_outra_pessoa = not resultado_validacao.get("erro") and identidade_laudo.REJEITA
-            if rejeitado_por_outra_pessoa:
-                _rejeitar_por_outra_pessoa(resultado_validacao, outras_pessoas)
-            # Só a contagem: nome e CPF de terceiro não vão para o log.
-            _log_event(
-                "outra_pessoa",
-                run_id=run_id,
-                quantas=len(outras_pessoas),
-                so_nome=sum(1 for p in outras_pessoas if p["tipo"] == identidade_laudo.SO_NOME),
-                rejeitado=rejeitado_por_outra_pessoa,
-            )
-
-    # Monitoramento silencioso do clique no exame e do aviso de outra pessoa:
-    # nada na tela, só contagens no payload, no log e nas métricas. Ver
-    # `monitoramento_checagem`. Falha aqui não pode derrubar o processamento.
-    if monitoramento_checagem.HABILITADO:
-        try:
-            lido_no_ocr = {d.get("exame"): d.get("ocr_match") for d in analysis_details["match_confidence"]}
-            linhas_layout = layout_ocr.alinhar(markdown_content or "", ocr_resultado.get("layout")) or []
-            clique = monitoramento_checagem.medir_clique(
-                linhas_layout,
-                [e.get("exame") for e in resultado_validacao.get("exames_comparativo") or []],
-                lambda exame: termos_do_exame(exame, lido_no_ocr.get(exame)),
-                _normalizar_busca,
-            )
-            avisos = monitoramento_checagem.confirmar_avisos(
-                outras_pessoas,
-                monitoramento_checagem.cpf_existe_no_banco,
-                lambda: monitoramento_checagem.nomes_da_clinica_no_banco(clinic_id),
-            )
-            for medida in clique:
-                metrics.CLIQUE_LAUDO.add(1, medida)
-            for medida in avisos:
-                metrics.AVISO_OUTRA_PESSOA.add(1, medida)
-            analysis_details["monitoramento"] = monitoramento_checagem.resumo(clique, avisos)
-            _log_event("monitoramento_checagem", run_id=run_id, **analysis_details["monitoramento"])
-        except Exception as e:
-            logger.warning(f"[WORKFLOW] Monitoramento da checagem falhou: {type(e).__name__}")
-    comparativo = resultado_validacao.get("exames_comparativo", [])
-    obrigatorios_total = len([e for e in comparativo if e.get("status") != "extra_no_ocr"])
-    obrigatorios_encontrados = len([e for e in comparativo if e.get("status") == "encontrado"])
-    cobertura_obrigatorios = (
-        obrigatorios_encontrados / obrigatorios_total
-        if obrigatorios_total
-        else 0.0
+    analise = detalhar_analise(
+        resultado_validacao,
+        markdown_content,
+        exames_enviados,
+        exames_brnet,
+        patient_name,
+        cpf_final,
+        run_id,
+        regras_laudo,
+        layout=ocr_resultado.get("layout"),
+        clinic_id=clinic_id,
     )
-    quality_score = analysis_details["quality"]["score"]
-    confiabilidade_score = round((quality_score * 0.4) + (cobertura_obrigatorios * 100 * 0.6))
-
-    # Guarda por contagem de páginas. Não muda o desfecho — o documento segue
-    # para o mesmo lugar —, só impede que a confiança afirme 100 num PDF que
-    # comprovadamente não cabe os laudos. Dos 16 rejeitados por exame faltante
-    # na semana de 05/10, quinze tinham confiança 100.
-    paginas_documento = _paginas_do_markdown(markdown_content or "")
-    poucas_paginas = _paginas_insuficientes(paginas_documento, len(exames_brnet or []))
-    if poucas_paginas:
-        confiabilidade_score = min(confiabilidade_score, TETO_CONFIANCA_POUCAS_PAGINAS)
-
-    confidence_details = {
-        "score": confiabilidade_score,
-        "quality_score": quality_score,
-        "mandatory_coverage": round(cobertura_obrigatorios, 4),
-        "mandatory_found": obrigatorios_encontrados,
-        "mandatory_total": obrigatorios_total,
-        # `None` significa "não foi possível contar", não "zero páginas".
-        "paginas": paginas_documento,
-        "paginas_insuficientes": poucas_paginas,
-    }
-    if falta_kit_vix:
-        confidence_details["kit_vix_ausente"] = True
-    if sinais_impossiveis:
-        confidence_details["sinais_vitais_impossiveis"] = True
-    if exames_data_antiga:
-        confidence_details["exames_data_antiga"] = exames_data_antiga
-    if poucas_paginas:
-        _log_event(
-            "paginas_insuficientes",
-            run_id=run_id,
-            paginas=paginas_documento,
-            exames_exigidos=len(exames_brnet or []),
-            score_limitado_a=confiabilidade_score,
-        )
-
-    # Sinal em observação: exame exigido sem evidência de laudo fora da página do
-    # ASO. NÃO entra no comparativo, na confiança nem no status — só é gravado,
-    # para ser comparado com o que os revisores apontam. Ver `_exames_sem_laudo`.
-    sem_laudo = _exames_sem_laudo(markdown_content or "", exames_brnet or [])
-    if sem_laudo is not None:
-        confidence_details["exames_sem_laudo"] = sem_laudo
-        _log_event(
-            "exames_sem_laudo",
-            run_id=run_id,
-            quantos=len(sem_laudo),
-            de=len(exames_brnet or []),
-            exames=sem_laudo[:20],
-        )
+    confiabilidade_score = analise["confidence_score"]
 
     # Prepara o objeto de resposta final para o frontend
     resposta_final = {
@@ -1785,9 +1860,9 @@ async def _processar_documento_completo_impl(
         ),
         "tabela_comparacao": resultado_validacao["exames_comparativo"],
         "decisao_final": resultado_validacao["mensagem"],
-        "analysis_details": analysis_details,
+        "analysis_details": analise["analysis_details"],
         "confidence_score": confiabilidade_score,
-        "confidence_details": confidence_details,
+        "confidence_details": analise["confidence_details"],
         "erro": None,  # Inicialmente sem erro
         # Estrutura completa para compatibilidade com front-end (DocumentProcessingResult)
         "ocr_result": {
@@ -1807,9 +1882,9 @@ async def _processar_documento_completo_impl(
             + ([KIT_VIX_FALTANTE] if falta_kit_vix else []),
             "exames_extras": [e["exame"] for e in resultado_validacao["exames_comparativo"] if e["status"] == "extra_no_ocr"],
             # Rejeita sem faltante: ver `decisao_da_ia`.
-            "outra_pessoa": rejeitado_por_outra_pessoa,
-            "data_antiga": rejeitado_por_data,
-            "sinais_vitais": sinais_impossiveis,
+            "outra_pessoa": analise["rejeitado_por_outra_pessoa"],
+            "data_antiga": regras_laudo["rejeitado_por_data"],
+            "sinais_vitais": regras_laudo["sinais_impossiveis"],
             "analysis": resultado_validacao["mensagem"]
         },
         "status": "success"  # Será ajustado abaixo se houver erro
