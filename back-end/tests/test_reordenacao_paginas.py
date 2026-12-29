@@ -1,5 +1,5 @@
 """
-Reordenação das páginas no envio da clínica (STC-1347): o markdown, o layout e
+Reordenação das páginas no envio da clínica e do médico (STC-1347): o markdown, o layout e
 o PDF saem na mesma ordem nova, e o layout continua pareando com o markdown.
 
 O markdown e o layout são montados com as mesmas funções do OCR por página
@@ -226,6 +226,76 @@ def test_falha_na_troca_do_arquivo_nao_deixa_copia_orfa(tmp_path, monkeypatch):
     assert "arquivo_reordenado" not in resultado["reordenacao_paginas"]
     assert _paginas_do_pdf(guardado.read_bytes()) == [1, 2, 3]
     assert [p.name for p in tmp_path.iterdir()] == ["job_exame.pdf"]
+
+
+# ── O envio inteiro, da clínica e do médico (`process_document_background`) ──
+
+class _Jobs:
+    concluido = falhou = None
+
+    async def start_job(self, job_id):
+        pass
+
+    async def create_progress_callback(self, job_id):
+        return None
+
+    async def complete_job(self, job_id, resultado):
+        self.concluido = resultado
+
+    async def fail_job(self, job_id, erro):
+        self.falhou = erro
+
+
+@pytest.mark.parametrize("ligada", [True, False])
+@pytest.mark.parametrize("origem", [None, "medico"])
+def test_envio_da_clinica_e_do_medico_saem_na_mesma_ordem(monkeypatch, tmp_path, origem, ligada):
+    import asyncio
+    from types import SimpleNamespace
+
+    modulo = _v1_brmed()
+    paginas = [VOUCHER, LAB, ASO]
+    gravado, na_conduta = {}, []
+
+    async def workflow(arquivo, exames, reordenar_paginas=False, **_):
+        markdown, linhas = _ocr(paginas)
+        reordenacao = None
+        if reordenar_paginas:
+            markdown, linhas, reordenacao = reordenacao_paginas.aplicar(markdown, linhas, await arquivo.read())
+        return {"status": "success", "ocr_result": {"text": markdown}, "reordenacao_paginas": reordenacao,
+                layout_ocr.CHAVE_RESULTADO: layout_ocr.montar(linhas)}
+
+    jobs = _Jobs()
+    monkeypatch.setattr(modulo, "job_manager", jobs)
+    monkeypatch.setattr(modulo, "user_db", SimpleNamespace(
+        create_document=lambda **campos: gravado.update(campos) or SimpleNamespace(id="doc"),
+        save_document_layout=lambda _, layout: gravado.update(layout=layout),
+        get_user_by_id=lambda _: None,
+        create_audit_log=lambda _: None,
+    ))
+    monkeypatch.setattr(modulo.workflow_service, "processar_documento_completo", workflow)
+    monkeypatch.setattr(modulo, "_enfileirar_conduta", na_conduta.append)
+    monkeypatch.setattr(modulo, "_enfileirar_conduta_no_envio", lambda *_: None)
+    monkeypatch.setattr(modulo.settings, "REORDENAR_PAGINAS_NO_ENVIO", ligada)
+    temporario, guardado = tmp_path / "temporario.pdf", tmp_path / "job_exame.pdf"
+    temporario.write_bytes(_pdf(3))
+    guardado.write_bytes(_pdf(3))
+
+    asyncio.run(modulo.process_document_background(
+        job_id="job", file_path=str(temporario), stored_path=str(guardado), filename="exame.pdf",
+        exames_obrigatorios=[], uploaded_by_user_id="u1", clinic_id=None if origem else "c1", clinic_cnpj=None,
+        uploaded_by_user_email="u1@teste.com", content_hash="abc", origem=origem,
+    ))
+
+    assert jobs.falhou is None
+    ordem = [3, 2, 1] if ligada else [1, 2, 3]
+    assert _paginas_do_pdf(guardado.read_bytes()) == ordem
+    # O texto, as posições e o arquivo na mesma numeração: é o que o clique no exame usa.
+    textos = [paginas[n - 1][0] for n in ordem]
+    assert [gravado["ocr_markdown"].index(texto) for texto in textos] == sorted(
+        gravado["ocr_markdown"].index(texto) for texto in textos)
+    linhas = layout_ocr.alinhar(gravado["ocr_markdown"], gravado["layout"])
+    assert {linha.pagina for linha in linhas if linha.texto == ASO[0]} == {ordem.index(3) + 1}
+    assert na_conduta == (["doc"] if origem else [])
 
 
 # ── Folhas numeradas pelo próprio laudo ("Página 2/3") ──────────────────────

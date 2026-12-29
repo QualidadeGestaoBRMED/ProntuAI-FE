@@ -74,13 +74,26 @@ def _grafia_parecida(texto: str, nome_paciente: str) -> bool:
     return identidade_laudo._semelhanca(valor, nome_paciente) >= identidade_laudo.LIMIAR_SEMELHANCA
 
 
+# "NOME:" depois de outro campo na mesma linha: "DATA: 23/12/26 NOME: ...", do questionário de epilepsia da OMS.
+_ROTULO_NOME_NO_MEIO = re.compile(r"(?i)(?<=\s)nome(?:\s+do\s+paciente|\s+completo)?\s*:\s*(?P<valor>\S.*)$")
+
+
+def _nome_no_meio_da_linha(texto: str) -> Optional[re.Match]:
+    """O "NOME: ..." que vem depois de outro campo, fora de linha de profissional (28/12/2026)."""
+    return None if identidade_laudo._PROFISSIONAL.search(texto) else _ROTULO_NOME_NO_MEIO.search(texto)
+
+
 def _nome_rotulado_do_paciente(texto: str, nome_paciente: str) -> bool:
     """O valor depois de "Nome:", "Paciente:" é o paciente pela mesma regra que
     `identidade_laudo` usa para não acusá-lo de outra pessoa: o nome abreviado
     ("Nome: Mario F T Exemplo" por MARIO FICTICIO TESTE EXEMPLO) é o paciente
     lá, e não pode ser "laudo sem o nome" aqui (21/12/2026). Só linha rotulada e
-    com duas palavras de nome, no mínimo."""
+    com duas palavras de nome, no mínimo. O rótulo pode vir depois de outro campo
+    da linha (`_nome_no_meio_da_linha`)."""
     valor = identidade_laudo._nome_rotulado(texto)
+    if not valor:
+        no_meio = _nome_no_meio_da_linha(texto)
+        valor = no_meio.group("valor") if no_meio else None
     if not valor or len(identidade_laudo._tokens(valor)) < 2:
         return False
     return identidade_laudo.mesma_pessoa(valor, nome_paciente)
@@ -193,6 +206,9 @@ def _campo_do_nome(linhas: list[layout_ocr.LinhaPosicionada]) -> Optional[tuple]
         rotulado = identidade_laudo._ROTULO_NOME.match(linha.texto)
         if rotulado:
             return linha, rotulado.span("valor")
+        no_meio = _nome_no_meio_da_linha(linha.texto)
+        if no_meio:
+            return linha, no_meio.span("valor")
         if sozinho is None and _ROTULO_NOME_SOZINHO.match(linha.texto):
             sozinho = (linha, None)
     return sozinho

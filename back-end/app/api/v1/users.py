@@ -21,10 +21,10 @@ clínicas, e foi assim, sem ninguém perceber, que quatro contas de clínica
 saíram CHECKER + SENDER entre 21/10 e 05/11/2026 (a tela somava cargos e abria
 com CHECKER marcado).
 """
-import os
 from fastapi import APIRouter, HTTPException, status, Depends
 from typing import List, Optional
 from app.core.auth import require_admin, require_management
+from app.core.config import settings
 from app.core.database import user_db
 from app.core import metrics
 from app.models.user import (
@@ -39,13 +39,6 @@ router = APIRouter(prefix="/users", tags=["Usuários"])
 # O que o MANAGER pode atribuir.
 PAPEIS_DO_GESTOR = frozenset({UserRole.CHECKER, UserRole.SENDER})
 
-# Domínios de e-mail da equipe interna. Fora deles a conta é de clínica e só
-# recebe SENDER. Espelho de `DOMINIOS_INTERNOS` em front-end/app/admin/users/page.tsx.
-DOMINIOS_INTERNOS = frozenset(
-    d.strip().lower().lstrip("@")
-    for d in os.getenv("DOMINIOS_INTERNOS", "grupobrmed.com.br").split(",")
-    if d.strip()
-)
 
 
 def _gestor_sem_admin(actor: User) -> bool:
@@ -81,7 +74,7 @@ def _exigir_um_cargo(papeis: Optional[List[UserRole]]) -> None:
 
 
 def eh_conta_interna(email: str) -> bool:
-    return email.rsplit("@", 1)[-1].strip().lower() in DOMINIOS_INTERNOS
+    return email.rsplit("@", 1)[-1].strip().lower() in settings.DOMINIOS_INTERNOS
 
 
 def _exigir_cargo_do_tipo_de_conta(

@@ -205,6 +205,27 @@ def test_formulario_com_identificacao_em_branco_continua_com_o_aviso(campo):
     assert _ausentes_em([FICHA_1, ["Ficha Médica", campo, "Exame Físico"]], 2) == [2]
 
 
+@pytest.mark.parametrize("linha, avisa", [
+    ("DATA: 10/12/26 NOME: Ria Ficticia da Silva", False),  # letra de mão: o OCR perdeu o começo do nome
+    ("DATA: 10/12/26 NOME: Joana Inventada de Souza", True),
+    ("DATA: 10/12/26 NOME DA MÃE: Ria Ficticia da Silva", True),
+    ("MÉDICO EXAMINADOR NOME: Ria Ficticia da Silva", True),
+])
+def test_nome_depois_de_outro_campo_na_mesma_linha(linha, avisa):
+    questionario = ["QUESTIONÁRIO DE EPILEPSIA", "1. Teve crises?", linha, "ASSINATURA DO COLABORADOR"]
+    assert _ausentes_em([questionario], 1) == ([1] if avisa else [])
+
+
+def test_aviso_marca_o_nome_que_vem_depois_de_outro_campo():
+    linhas = _linhas_de(_resposta(("QUESTIONÁRIO DE EPILEPSIA", 0.1), ("DATA: 10/12/26 NOME: Joana Inventada", 0.8)))
+    titulo = {"x": 0, "y": 0.1, "w": 1, "h": 0.02}
+    (achado,) = divergencia_pagina.divergencias(linhas, {1: titulo}, set(), "MARIA FICTICIA DA SILVA", None)
+    caixa = achado["caixas"][0]
+    nome = linhas[1].texto.index("Joana")
+    assert caixa == layout_ocr.caixa_json(layout_ocr.caixa_do_trecho(linhas[1], nome, len(linhas[1].texto)))
+    assert caixa["x"] > linhas[1].caixa[0] / layout_ocr.ESCALA
+
+
 def test_folha_anterior_de_outro_exame_nao_conta():
     audio = ["Audiometria Tonal", "Nome: MARIA FICTICIA DA SILVA"]
     assert _ausentes_em([audio, FICHA_2], 2) == [2]
