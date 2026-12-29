@@ -337,6 +337,9 @@ def resultado_reaproveitado(original: Any) -> Optional[dict]:
     payload = getattr(original, "result_payload", None)
     if not isinstance(payload, dict) or not payload:
         return None
+    # Editado pelo revisor (STC-1411), o texto e as páginas do original já não são os do arquivo que a clínica mandou.
+    if payload.get("edicao_paginas"):
+        return None
     resultado = copy.deepcopy(payload)
     for chave in _DO_DOCUMENTO:
         resultado.pop(chave, None)
