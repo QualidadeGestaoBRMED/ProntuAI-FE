@@ -25,7 +25,7 @@ from app.models.document import (
 from app.core.logging import set_audit_context
 from app.core.config import settings
 from app.core import metrics
-from app.services import arquivo_documento, drive_service, reordenacao_paginas
+from app.services import arquivo_documento, drive_service, edicao_paginas, reordenacao_paginas
 from app.services.review_timing import sanitizar_review_timing
 from app.services.conduta import fila_aprovacao as fila_conduta
 from app.services.conduta import alteracao as alteracao_medico
@@ -973,6 +973,16 @@ async def update_document(
         document = user_db.get_document_by_id(document_id)
         if not document:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento não encontrado")
+
+        # O PDF foi editado (STC-1411) depois de esta tela abrir: a decisão seria sobre páginas que já não são essas, e o
+        # payload dela apagaria a análise nova.
+        if isinstance(payload.result_payload, dict) and (
+            edicao_paginas.versao(payload.result_payload) != edicao_paginas.versao(document.result_payload)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="As páginas deste documento foram editadas depois que você o abriu. Abra-o de novo antes de decidir.",
+            )
 
         approval_reason = payload.approval_reason
         rejection_reason = payload.rejection_reason
