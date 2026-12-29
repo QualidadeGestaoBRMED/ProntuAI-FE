@@ -2,7 +2,7 @@
 Endpoints para gerenciamento de documentos.
 """
 from fastapi import APIRouter, HTTPException, status, Depends, Query, Request, BackgroundTasks
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from typing import Annotated, Any, List, Optional
 from pydantic import BaseModel, Field
 from app.core.auth import (
@@ -25,7 +25,7 @@ from app.models.document import (
 from app.core.logging import set_audit_context
 from app.core.config import settings
 from app.core import metrics
-from app.services import drive_service
+from app.services import drive_service, reordenacao_paginas
 from app.services.review_timing import sanitizar_review_timing
 from app.services.conduta import fila_aprovacao as fila_conduta
 from app.services.conduta import alteracao as alteracao_medico
@@ -207,7 +207,7 @@ def _in_memory_paged_documents(
     search: str | None,
     sort_by: str,
     sort_dir: str,
-    filter_clinic_id: str | None = None,
+    filter_clinic_id: list[str] | None = None,
     uploaded_from: datetime | None = None,
     uploaded_to: datetime | None = None,
     previsao_from: date | None = None,
@@ -226,7 +226,7 @@ def _in_memory_paged_documents(
 
     filtered = docs
     if filter_clinic_id:
-        filtered = [d for d in filtered if d.clinic_id == filter_clinic_id]
+        filtered = [d for d in filtered if d.clinic_id in filter_clinic_id]
     if normalized_search:
         filtered = [
             d for d in filtered
@@ -392,7 +392,11 @@ def list_documents_paged(
     status_filter: str | None = Query(None, pattern="^(approved|rejected|pending_review)$"),
     sort_by: str = Query("uploaded_at", pattern="^(uploaded_at|updated_at|filename|cpf|status|previsao|reviewed_at)$"),
     sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
-    filter_clinic_id: str | None = Query(None, alias="clinic_id", description="Filtra documentos de uma clínica específica"),
+    # Uma ou mais clínicas (29/12/2026): `clinic_id=a&clinic_id=b`. `Annotated` pelo mesmo motivo dos de baixo.
+    filter_clinic_id: Annotated[
+        list[str] | None,
+        Query(alias="clinic_id", description="Filtra documentos de uma ou mais clínicas (repita o parâmetro)"),
+    ] = None,
     uploaded_from: datetime | None = Query(None, description="Enviados a partir deste instante (inclusive), ISO 8601"),
     uploaded_to: datetime | None = Query(None, description="Enviados antes deste instante (exclusive), ISO 8601"),
     previsao_from: date | None = Query(None, description="Previsão de liberação a partir deste dia (inclusive), AAAA-MM-DD"),
@@ -450,6 +454,7 @@ def list_documents_paged(
         # SENDER já é limitado à própria clínica; ignora filtro externo
         if role == UserRole.SENDER:
             filter_clinic_id = None
+        filter_clinic_id = [c.strip() for c in (filter_clinic_id or []) if c and c.strip()] or None
 
         if hasattr(user_db, "list_documents_paged"):
             payload = user_db.list_documents_paged(
@@ -835,6 +840,24 @@ def envios_do_colaborador(document_id: str, current_user: User = Depends(require
     }
 
 
+def _pdf_reordenado_na_leitura(document: Document, caminho: str) -> bytes | None:
+    """
+    O PDF na ordem do OCR, quando o envio não conseguiu regravar o arquivo
+    (`v1_brmed._reordenar_arquivo_guardado`). None no caso comum: o arquivo em
+    disco já está na ordem certa.
+    """
+    payload = document.result_payload if isinstance(document.result_payload, dict) else {}
+    reordenacao = payload.get("reordenacao_paginas")
+    if not isinstance(reordenacao, dict) or not reordenacao.get("reordenar_na_leitura"):
+        return None
+    try:
+        with open(caminho, "rb") as arquivo:
+            return reordenacao_paginas.reordenar_pdf(arquivo.read(), reordenacao["ordem"])
+    except Exception as erro:
+        logger.error("[DOCUMENTS] Falha ao reordenar o PDF na leitura doc_id=%s: %s", document.id, type(erro).__name__)
+        return None
+
+
 @router.get("/{document_id}/view")
 async def view_document(document_id: str, current_user: User = Depends(require_document_reader)):
     """
@@ -959,11 +982,15 @@ async def view_document(document_id: str, current_user: User = Depends(require_d
 
         display_filename = unicodedata.normalize("NFC", document.filename or "documento")
         media_type, _ = mimetypes.guess_type(display_filename)
-        response = FileResponse(
-            resolved_path,
-            media_type=media_type or "application/octet-stream",
-            filename=display_filename,
-        )
+        reordenado = await asyncio.to_thread(_pdf_reordenado_na_leitura, document, resolved_path)
+        if reordenado is not None:
+            response = Response(reordenado, media_type="application/pdf")
+        else:
+            response = FileResponse(
+                resolved_path,
+                media_type=media_type or "application/octet-stream",
+                filename=display_filename,
+            )
         ascii_fallback = re.sub(r'[^\x20-\x7e]', "_", display_filename).replace('"', "_").replace("\\", "_") or "documento"
         response.headers["Content-Disposition"] = (
             f'inline; filename="{ascii_fallback}"; '

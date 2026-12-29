@@ -3,7 +3,7 @@
 import { ReactNode, useEffect, useRef, useState } from "react"
 import { format } from "date-fns"
 import { ptBR } from "date-fns/locale"
-import { AlertTriangleIcon, CheckIcon, UserXIcon, ChevronLeftIcon, ChevronRightIcon, XIcon, Download, Loader2, MessageSquareIcon } from "lucide-react"
+import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, XIcon, Download, Loader2, MessageSquareIcon } from "lucide-react"
 import {
   Dialog,
   DialogContent,
@@ -19,25 +19,26 @@ import { BotaoCopiarLink } from "@/components/botao-copiar-link"
 import { Separator } from "@/components/ui/separator"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { FieldCheck, OutraPessoa, ProcessResult, TabelaComparacaoItem } from "@/types/process"
-import type { ConferenciaDivergencia, DivergenciaPagina } from "@/types/localizacao"
+import type { DivergenciaPagina } from "@/types/localizacao"
 import { ParametroLido } from "@/types/normalidade"
 import { motivoDataAntiga, motivoDataDivergente, ordenarComparativo, soNaListaComoNaoEncontrado } from "@/components/exames-comparativo-table"
 import { ComparacaoDetalhada, useNormalidade } from "@/components/comparacao-detalhada"
 import { ControleNavegacao, Destaque, VisualizadorPdf } from "@/components/visualizador-pdf"
+import { AvisoOrdemNaoAplicada, OrdemDasPaginas } from "@/components/ordem-das-paginas"
 import { carregarTextoDocumento, useDivergenciasPagina, useLocalizacoes } from "@/hooks/use-localizacoes"
 import {
-  AvisoDivergencia,
   divergenciasAusentes,
   divergenciasDoCampo,
   nomesLidos,
   paginasDeOutraPessoa,
   rotuloPaginas,
   SeloOutraPessoa,
+  SelosDivergencia,
 } from "@/components/divergencias-pagina"
-import { Checkbox } from "@/components/ui/checkbox"
 import { cn } from "@/lib/utils"
 import { authFetch } from "@/lib/auth-fetch"
 import { API_ENDPOINTS } from "@/lib/config"
+import { ORDEM_DAS_PAGINAS_VISIVEL } from "@/lib/ordem-das-paginas"
 import { AvisoDeReenvio, EnviosDoColaborador } from "@/components/envios-do-colaborador"
 import { TagReenvio } from "@/components/tag-reenvio"
 import { centralizarDepoisDoPdf } from "@/lib/rolagem"
@@ -69,10 +70,10 @@ function ItemChecklist({
    * páginas) e não pode morar dentro de outro botão.
    */
   extra?: ReactNode
-  /** Página de outra pessoa ainda não conferida: âmbar (nome) ou vermelho (CPF). */
-  tom?: "ambar" | "vermelho"
+  /** Página de outra pessoa (CPF ou só o nome) ou laudo sem nome: vermelho. */
+  tom?: "vermelho"
 }) {
-  const corDoTom = tom === "vermelho" ? "border-red-300 bg-red-50/70" : tom === "ambar" ? "border-amber-300 bg-amber-50/70" : ""
+  const corDoTom = tom === "vermelho" ? "border-red-300 bg-red-50/70" : ""
   // Como a lista de exames: ao passar de campo em campo pelo botão do PDF, a
   // checklist rola até o campo em foco; o clique no próprio campo não rola.
   const botao = useRef<HTMLButtonElement>(null)
@@ -140,12 +141,10 @@ function ItemChecklist({
 
 function ConteudoCampo({
   item,
-  aviso,
   selo,
   detalhe,
 }: {
   item: FieldCheck
-  aviso?: ReactNode
   /** false: sem selo aqui (o item o mostra fora do botão, em `extra`). */
   selo?: ReactNode | false
   /** Segunda linha, embaixo do rótulo (o nome lido da outra pessoa). */
@@ -159,7 +158,6 @@ function ConteudoCampo({
       <span className="flex min-w-0 flex-col">
         <span className={cn("flex items-center gap-1.5 text-sm", avisoAso && "font-medium text-amber-800")}>
           {item.label}
-          {aviso}
         </span>
         {detalhe}
       </span>
@@ -187,27 +185,29 @@ function ConteudoCampo({
  * qualquer exame da tabela (STC-947) — título que o catálogo não conhece, ou
  * documento sem tabela. Quem está no laudo de um exame aparece na própria linha
  * do exame, como "Laudo de outra pessoa". Sem CPF (só o nome é diferente), o
- * aviso é o mais fraco "Nome diferente no documento": pode ser nome mal lido.
+ * selo é "Outro nome": pode ser nome mal lido. O visual é o mesmo selo vermelho
+ * dos alertas de CPF/nome da Checklist (29/12/2026); as páginas aqui não levam
+ * ao PDF, porque não há caixa do trecho (documento sem layout).
  */
 function ConteudoOutraPessoa({ pessoa, comTabela }: { pessoa: OutraPessoa; comTabela: boolean }) {
   // Com a tabela de exames, o laudo de exame já tem aviso na linha do exame:
   // aqui ficam só as páginas fora dele. Sem tabela (consulta ao BRNET falhou),
   // vale tudo: os exames do laudo e as páginas.
   const paginas = comTabela && pessoa.exames?.length ? paginasForaDeExame(pessoa) : todasAsPaginas(pessoa)
+  const rotulo = pessoa.cpf ? "Dados de outra pessoa" : "Outro nome"
   return (
     <>
       <span className="flex min-w-0 flex-col">
-        <span className="text-sm">{pessoa.cpf ? "Dados de outra pessoa" : "Nome diferente no documento"}</span>
-        <span className="text-xs text-yellow-600">
+        <span className="text-sm">Outra pessoa no documento</span>
+        <span className="text-xs font-medium text-red-700">
           {pessoa.nome}
           {pessoa.cpf ? ` · CPF ${pessoa.cpf}` : ""}
           {!comTabela && pessoa.exames?.length ? ` · laudo de ${pessoa.exames.join(", ")}` : ""}
-          {paginas.length ? ` · ${paginas.length === 1 ? "página" : "páginas"} ${paginas.join(", ")}` : ""}
         </span>
       </span>
-      <Badge variant="secondary" className="shrink-0 gap-1 bg-yellow-100 text-yellow-700">
-        <AlertTriangleIcon className="size-3" />
-        Conferir
+      <Badge variant="secondary" className="shrink-0 bg-red-100 text-red-800">
+        {rotulo}
+        {paginas.length ? ` · ${rotuloPaginas(paginas)}` : ""}
       </Badge>
     </>
   )
@@ -233,11 +233,7 @@ interface DocumentDetailsModalChecagemProps {
    * sobre a IA) mora lá: o parecer precisa aparecer ANTES da aprovação, e
    * empilhar mais um diálogo em cima deste daria três telas em sequência.
    */
-  /**
-   * `conferencia`: as páginas de outra pessoa que o revisor conferiu antes de aprovar (21/12/2026). Só vem na
-   * aprovação de documento com página de outra pessoa; vai para a trilha, não muda a decisão.
-   */
-  onSolicitarDecisao?: (decisao: "aprovado" | "rejeitado", conferencia?: ConferenciaDivergencia[]) => void
+  onSolicitarDecisao?: (decisao: "aprovado" | "rejeitado") => void
   onViewDocument?: () => void
   /**
    * Anterior e próximo na ordem da lista. Sem isto (documento aberto por link, fora
@@ -292,13 +288,8 @@ export function DocumentDetailsModalChecagem({
   const localizacoes = useLocalizacoes(open ? result?.id : null)
   // Em que página o CPF ou o nome não bate (11/12/2026): embaixo do campo, na Checklist.
   const divergencias = useDivergenciasPagina(open ? result?.id : null)
-  // Conferência antes de aprovar (21/12/2026): com página de CPF ou nome de outra pessoa, o "Aprovar" abre um
-  // cartão que pede para o revisor abrir a página e confirmar que é o mesmo paciente. Continua aviso: a IA não
-  // decide, e rejeitar não pede nada. A conferência vale para o documento aberto e vai para a trilha na aprovação.
+  // Página de CPF ou nome de outra pessoa: só aviso, no "Nome do paciente". O "Aprovar" não pede conferência.
   const outraPessoa = paginasDeOutraPessoa(divergencias)
-  const [conferindo, setConferindo] = useState(false)
-  const [marcado, setMarcado] = useState(false)
-  const [conferidoEm, setConferidoEm] = useState<string | null>(null)
   // Sobe a cada correção do revisor: a coluna Normalidade relê o documento com o valor corrigido.
   const [versaoNormalidade, setVersaoNormalidade] = useState(0)
   const normalidade = useNormalidade(open ? result?.id : null, versaoNormalidade)
@@ -330,9 +321,14 @@ export function DocumentDetailsModalChecagem({
   >(null)
   useEffect(() => {
     setDestaque(null)
-    setConferindo(false)
-    setMarcado(false)
   }, [result?.id])
+  // Aba "Ordem das páginas" (STC-1347), só na staging (`lib/ordem-das-paginas.ts`): aparece quando o envio reordenou o PDF. Ir a um
+  // exame, campo ou página volta para o documento.
+  const [vistaDocumento, setVistaDocumento] = useState<"documento" | "ordem">("documento")
+  useEffect(() => setVistaDocumento("documento"), [result?.id])
+  useEffect(() => {
+    if (destaque) setVistaDocumento("documento")
+  }, [destaque])
 
   // Ao passar de um documento para outro (setas), mostra um esqueleto por um instante: a
   // troca é imediata e, sem sinal, a revisora não percebe que a página mudou. O tempo é
@@ -403,9 +399,12 @@ export function DocumentDetailsModalChecagem({
     if (!documentUrl && !documentLoading) onViewDocument?.()
   }
   // Outra pessoa tem um alerta só, no "Nome do paciente" (21/12/2026): o CPF da outra pessoa entra nele também.
-  // O ícone dos campos fica para o laudo sem nome (ausente).
+  // O laudo sem nome (ausente) vai no campo dele (CPF ou nome). Desde 29/12/2026 os dois têm o mesmo visual: selo
+  // vermelho com as páginas no lugar do "Encontrado", e o campo com a borda vermelha.
   const itemDoCampo = (item: FieldCheck) => {
     const daPessoa = item.field === "nome_paciente" ? outraPessoa : []
+    const ausentes = divergenciasDoCampo(divergenciasAusentes(divergencias), item.field)
+    const temSelo = daPessoa.length > 0 || ausentes.length > 0
     return (
       <ItemChecklist
         key={item.field}
@@ -413,41 +412,21 @@ export function DocumentDetailsModalChecagem({
         selecionado={ehOAlvo({ tipo: "campo", nome: item.field })}
         onLocalizar={() => irPara({ tipo: "campo", nome: item.field })}
         extra={
-          daPessoa.length ? (
-            <SeloOutraPessoa divergencias={daPessoa} conferido={conferido} onPagina={irParaDivergencia} />
+          temSelo ? (
+            <span className="flex shrink-0 flex-col items-end gap-1 py-1.5">
+              <SeloOutraPessoa divergencias={daPessoa} conferido={false} onPagina={irParaDivergencia} />
+              <SelosDivergencia grupos={ausentes} onPagina={irParaDivergencia} />
+            </span>
           ) : undefined
         }
-        tom={
-          daPessoa.length && !conferido
-            ? daPessoa.some((d) => d.campo === "cpf")
-              ? "vermelho"
-              : "ambar"
-            : undefined
-        }
+        tom={temSelo ? "vermelho" : undefined}
       >
         <ConteudoCampo
           item={item}
-          aviso={
-            <AvisoDivergencia
-              grupos={divergenciasDoCampo(divergenciasAusentes(divergencias), item.field)}
-              onPagina={irParaDivergencia}
-            />
-          }
-          selo={daPessoa.length ? false : undefined}
+          selo={temSelo ? false : undefined}
           detalhe={
-            daPessoa.length ? (
-              <>
-                {!conferido && (
-                  <span
-                    className={cn(
-                      "text-xs font-medium",
-                      daPessoa.some((d) => d.campo === "cpf") ? "text-red-700" : "text-amber-700",
-                    )}
-                  >
-                    Clique no número destacado para ir à página.
-                  </span>
-                )}
-              </>
+            temSelo ? (
+              <span className="text-xs font-medium text-red-700">Clique no número destacado para ir à página.</span>
             ) : undefined
           }
         />
@@ -612,26 +591,8 @@ export function DocumentDetailsModalChecagem({
   // quando o parecer pergunta "em quais exames?".
   //
   // Quem fecha os dois é a página, e só depois da decisão gravada.
-  const conferido = Boolean(result.id) && conferidoEm === result.id
-  const conferencia: ConferenciaDivergencia[] = outraPessoa.map((d) => ({ campo: d.campo, pagina: d.pagina }))
   const pedirDecisao = (decisao: "aprovado" | "rejeitado") => {
-    // O Auditor (STC-1374) não confere páginas: não vai aprovar, então vai direto ao diálogo de feedback.
-    if (decisao === "aprovado" && outraPessoa.length && !somenteLeitura) {
-      if (!conferido) {
-        setConferindo(true)
-        return
-      }
-      onSolicitarDecisao?.(decisao, conferencia)
-      return
-    }
-    setConferindo(false)
     onSolicitarDecisao?.(decisao)
-  }
-  const confirmarConferencia = () => {
-    if (!marcado) return
-    setConferidoEm(result.id)
-    setConferindo(false)
-    onSolicitarDecisao?.("aprovado", conferencia)
   }
   return (
     <>
@@ -810,6 +771,7 @@ export function DocumentDetailsModalChecagem({
                           localizavel={Boolean(localizacoes.porCampo[pessoa.chave]?.length)}
                           selecionado={ehOAlvo({ tipo: "campo", nome: pessoa.chave })}
                           onLocalizar={() => irPara({ tipo: "campo", nome: pessoa.chave })}
+                          tom="vermelho"
                         >
                           <ConteudoOutraPessoa pessoa={pessoa} comTabela={comTabela} />
                         </ItemChecklist>
@@ -854,7 +816,30 @@ export function DocumentDetailsModalChecagem({
 
               <div className="flex flex-col gap-3 lg:min-h-0">
                 <div className="flex items-center justify-between">
-                  <h4 className="font-semibold">Documento</h4>
+                  {ORDEM_DAS_PAGINAS_VISIVEL && result.result.reordenacao_paginas ? (
+                    <div className="inline-flex rounded-md border p-0.5 text-sm" role="tablist" aria-label="Documento">
+                      {([
+                        { valor: "documento", rotulo: "Documento" },
+                        { valor: "ordem", rotulo: "Ordem das páginas" },
+                      ] as const).map((aba) => (
+                        <button
+                          key={aba.valor}
+                          type="button"
+                          role="tab"
+                          aria-selected={vistaDocumento === aba.valor}
+                          onClick={() => setVistaDocumento(aba.valor)}
+                          className={cn(
+                            "rounded px-3 py-1 font-semibold",
+                            vistaDocumento === aba.valor ? "bg-[#0f2a44] text-white" : "text-gray-600 hover:bg-gray-100",
+                          )}
+                        >
+                          {aba.rotulo}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <h4 className="font-semibold">Documento</h4>
+                  )}
                   {documentUrl && (
                     <Button
                       variant="ghost"
@@ -868,8 +853,23 @@ export function DocumentDetailsModalChecagem({
                     </Button>
                   )}
                 </div>
+                <AvisoOrdemNaoAplicada reordenacao={result.result.reordenacao_paginas} />
                 <div className="h-[70vh] rounded-lg border bg-muted/20 overflow-hidden lg:h-auto lg:min-h-0 lg:flex-1">
-                  {documentUrl ? (
+                  {ORDEM_DAS_PAGINAS_VISIVEL && documentUrl && vistaDocumento === "ordem" && result.result.reordenacao_paginas ? (
+                    <OrdemDasPaginas
+                      arquivo={documentBlob ?? null}
+                      reordenacao={result.result.reordenacao_paginas}
+                      onAbrirPagina={(pagina) =>
+                        setDestaque({
+                          pagina,
+                          caixas: [],
+                          alvo: { tipo: "campo", nome: "ordem-das-paginas" },
+                          indice: -1,
+                          chave: Date.now(),
+                        })
+                      }
+                    />
+                  ) : documentUrl ? (
                     <VisualizadorPdf
                       arquivo={documentBlob ?? null}
                       url={documentUrl}
@@ -1017,6 +1017,7 @@ export function DocumentDetailsModalChecagem({
                             localizavel={Boolean(localizacoes.porCampo[pessoa.chave]?.length)}
                             selecionado={ehOAlvo({ tipo: "campo", nome: pessoa.chave })}
                             onLocalizar={() => irPara({ tipo: "campo", nome: pessoa.chave })}
+                            tom="vermelho"
                           >
                             <ConteudoOutraPessoa pessoa={pessoa} comTabela={comTabela} />
                           </ItemChecklist>
@@ -1060,20 +1061,6 @@ export function DocumentDetailsModalChecagem({
             </ScrollArea>
           )}
 
-          {conferindo && isPending && !somenteLeitura && outraPessoa.length > 0 && (
-            <CartaoConferencia
-              paciente={result.patientName}
-              paginas={outraPessoa}
-              marcado={marcado}
-              onMarcar={setMarcado}
-              onVerPagina={irParaDivergencia}
-              onVoltar={() => {
-                setConferindo(false)
-                setMarcado(false)
-              }}
-              onConfirmar={confirmarConferencia}
-            />
-          )}
 
           {/* Footer Actions */}
           <div className="flex shrink-0 items-center justify-between pt-4 border-t">
@@ -1208,93 +1195,6 @@ function EvidenciasExames({ tabela }: { tabela?: TabelaComparacaoItem[] }) {
         )}
       </ul>
     </div>
-  )
-}
-
-/**
- * Conferência antes de aprovar (21/12/2026): o nome do pedido ao lado do que foi lido em cada página de outra
- * pessoa, com o atalho para a página. "Confirmar aprovação" só libera com a caixa marcada e segue para o diálogo
- * de decisão de sempre.
- */
-function CartaoConferencia({
-  paciente,
-  paginas,
-  marcado,
-  onMarcar,
-  onVerPagina,
-  onVoltar,
-  onConfirmar,
-}: {
-  paciente?: string
-  paginas: DivergenciaPagina[]
-  marcado: boolean
-  onMarcar: (marcado: boolean) => void
-  onVerPagina: (d: DivergenciaPagina) => void
-  onVoltar: () => void
-  onConfirmar: () => void
-}) {
-  // Sem o PDF aberto o modal rola, e o cartão nasceria abaixo da dobra: leva-o (e o rodapé logo abaixo) à vista.
-  const cartao = useRef<HTMLElement>(null)
-  useEffect(() => {
-    cartao.current?.scrollIntoView({ block: "start" })
-  }, [])
-  const cpf = paginas.some((d) => d.campo === "cpf")
-  const rotulo = rotuloPaginas(paginas.map((d) => d.pagina))
-  const varias = new Set(paginas.map((d) => d.pagina)).size > 1
-  return (
-    <section
-      ref={cartao}
-      aria-label="Conferência antes de aprovar"
-      className={cn(
-        "mt-3 shrink-0 rounded-lg border p-4",
-        cpf ? "border-red-300 bg-red-50 text-red-950" : "border-amber-300 bg-amber-50 text-amber-950",
-      )}
-    >
-      <p className="flex items-center gap-2 text-sm font-semibold">
-        <UserXIcon className={cn("size-4 shrink-0", cpf ? "text-red-700" : "text-amber-700")} aria-hidden />
-        Antes de aprovar: {varias ? `as ${rotulo} têm` : `a ${rotulo} tem`} {cpf ? "dados" : "o nome"} de outra pessoa
-      </p>
-      <dl className="mt-3 grid grid-cols-[max-content_minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 text-sm">
-        <dt className="opacity-80">Paciente do pedido</dt>
-        <dd className="col-span-2 font-semibold">{paciente || "—"}</dd>
-        {paginas.map((d) => (
-          <div key={`${d.campo}-${d.pagina}`} className="contents">
-            <dt className="opacity-80">
-              Lido na pág. {d.pagina}
-            </dt>
-            <dd className={cn("font-semibold", cpf ? "text-red-800" : "text-amber-800")}>
-              {d.nome || (d.campo === "cpf" ? "CPF de outra pessoa" : "nome diferente do paciente")}
-            </dd>
-            <dd>
-              <Button type="button" variant="outline" size="sm" className="h-7 bg-white" onClick={() => onVerPagina(d)}>
-                Ver pág. {d.pagina}
-              </Button>
-            </dd>
-          </div>
-        ))}
-      </dl>
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-        <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
-          <Checkbox checked={marcado} onCheckedChange={(v) => onMarcar(v === true)} />
-          Abri {varias ? "as páginas" : "a página"} e é o mesmo paciente
-        </label>
-        <div className="flex gap-2">
-          <Button type="button" variant="outline" size="sm" className="bg-white" onClick={onVoltar}>
-            Voltar
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            disabled={!marcado}
-            onClick={onConfirmar}
-            className="bg-green-600 hover:bg-green-700"
-          >
-            <CheckIcon className="size-4 mr-1.5" />
-            Confirmar aprovação
-          </Button>
-        </div>
-      </div>
-    </section>
   )
 }
 

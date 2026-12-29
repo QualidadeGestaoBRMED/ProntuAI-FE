@@ -184,14 +184,17 @@ jobs:
           AWS_VPS_PORT: ${{ vars.AWS_STAGING_VPS_PORT || '22' }}
         run: |
           ssh -i ~/.ssh/aws_vps_key -p "$AWS_VPS_PORT" -o StrictHostKeyChecking=accept-new \
+            -o ServerAliveInterval=30 -o ServerAliveCountMax=20 \
             "$AWS_VPS_USER@$AWS_VPS_HOST" \
             "mkdir -p '$DEPLOY_PATH' '$DEPLOY_PATH/logs' '$DEPLOY_PATH/resultados' '$DEPLOY_PATH/ocr_resultados' '$DEPLOY_PATH/auditoria_validacao' '$DEPLOY_PATH/data/uploads'"
 
           scp -i ~/.ssh/aws_vps_key -P "$AWS_VPS_PORT" -o StrictHostKeyChecking=accept-new \
+            -o ServerAliveInterval=30 -o ServerAliveCountMax=20 \
             back-end/docker-compose.stg.yml \
             "$AWS_VPS_USER@$AWS_VPS_HOST:$DEPLOY_PATH/docker-compose.yml"
 
           scp -i ~/.ssh/aws_vps_key -P "$AWS_VPS_PORT" -o StrictHostKeyChecking=accept-new \
+            -o ServerAliveInterval=30 -o ServerAliveCountMax=20 \
             ops/deploy/esperar_processamentos.sh \
             "$AWS_VPS_USER@$AWS_VPS_HOST:$DEPLOY_PATH/esperar_processamentos.sh"
 
@@ -205,6 +208,7 @@ jobs:
           BACKEND_IMAGE: ${{ steps.image.outputs.name }}:${{ steps.image.outputs.sha_tag }}
         run: |
           ssh -i ~/.ssh/aws_vps_key -p "$AWS_VPS_PORT" -o StrictHostKeyChecking=accept-new \
+            -o ServerAliveInterval=30 -o ServerAliveCountMax=20 \
             "$AWS_VPS_USER@$AWS_VPS_HOST" \
             "DEPLOY_PATH='$DEPLOY_PATH' BACKEND_IMAGE='$BACKEND_IMAGE' GHCR_DEPLOY_USERNAME='$GHCR_DEPLOY_USERNAME' GHCR_DEPLOY_TOKEN='$GHCR_DEPLOY_TOKEN' bash -s" <<'REMOTE'
           set -euo pipefail

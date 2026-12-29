@@ -719,3 +719,95 @@ groups:
           severity: critical
         notification_settings:
           receiver: prontuai-email
+
+      # Reordenação de páginas (reordenacao_paginas.py): falha que deixa o clique
+      # na página errada. `erro` = o passo quebrou e o documento seguiu na ordem
+      # de chegada; `falhou` = a numeração mudou e o PDF não foi regravado.
+      - uid: prontuai-reordenacao-falha
+        title: Reordenacao de paginas com falha
+        condition: C
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 3600
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              expr: "sum(increase(prontuai_reordenacao_documentos_total{resultado=\"erro\"}[1h]) or vector(0)) + sum(increase(prontuai_reordenacao_regravacao_total{resultado=\"falhou\"}[1h]) or vector(0))"
+              refId: A
+              queryType: range
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: classic_conditions
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0
+                  operator:
+                    type: and
+                  reducer:
+                    type: last
+                  query:
+                    params:
+                      - A
+        for: 0m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: "Reordenacao de paginas falhou em documento novo na ultima hora"
+          description: "Veja no Loki '[OCR] Reordenação de páginas ignorada' ou 'Falha ao regravar o PDF reordenado'. Com o PDF nao regravado, o clique no exame pode cair na pagina errada."
+        labels:
+          severity: warning
+        notification_settings:
+          receiver: prontuai-email
+
+      # Algum sinal de ordem possivelmente errada no dobro da referência. Em
+      # dezembro (simulação, 5.351 docs) o maior era sem_tipo, 17,1%; 35% é o
+      # dobro. Com menos de 20 documentos na janela o percentual não vale.
+      - uid: prontuai-reordenacao-sinais
+        title: Reordenacao de paginas com sinal de erro acima do normal
+        condition: C
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange:
+              from: 21600
+              to: 0
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              expr: "max(sum by (sinal) (increase(prontuai_reordenacao_sinais_total[6h])) / on() group_left() sum(increase(prontuai_reordenacao_documentos_total{resultado=~\"alterada|mantida\"}[6h]))) and on() (sum(increase(prontuai_reordenacao_documentos_total{resultado=~\"alterada|mantida\"}[6h])) > 20)"
+              refId: A
+              queryType: range
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: classic_conditions
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0.35
+                  operator:
+                    type: and
+                  reducer:
+                    type: last
+                  query:
+                    params:
+                      - A
+        for: 30m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: "Mais de 35% dos documentos das ultimas 6h com o mesmo sinal de ordem errada"
+          description: "Painel 'ProntuAI - Reordenação de páginas' mostra qual sinal. Para a lista de casos: ops/reordenacao/auditar_producao.sh --desde <data>."
+        labels:
+          severity: warning
+        notification_settings:
+          receiver: prontuai-email

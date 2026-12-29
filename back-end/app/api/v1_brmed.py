@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, status, UploadFile, File, Body, Depends, Form, Request
 from fastapi.responses import StreamingResponse
-from app.services import workflow_service, brmed_service, layout_ocr, reenvio_service, marca_oit_imagem
+from app.services import workflow_service, brmed_service, layout_ocr, reenvio_service, reordenacao_paginas, marca_oit_imagem
 from app.core.job_manager import Job, job_manager
 from app.services.retomada_envios import EnvioNaoRetomavel
 from app.core.auth import (
@@ -85,9 +85,58 @@ def _store_upload_file(file_path: str, original_name: str, prefix: str | None) -
     return str(dest_path)
 
 
+def _reordenar_arquivo_guardado(stored_path: str | None, resultado: dict, job_id: str) -> None:
+    """
+    Regrava o PDF guardado na ordem que o OCR aplicou às páginas
+    (`reordenacao_paginas`), para o arquivo bater com a numeração do markdown e
+    do layout. Vale também para o reaproveitamento do mesmo arquivo: o layout
+    reaproveitado já está na ordem do original.
+
+    Só o reordenado fica guardado (decisão de 28/12/2026): as páginas são as
+    mesmas, e a ordem de chegada se reconstrói pelo `ordem` do payload.
+    """
+    reordenacao = resultado.get("reordenacao_paginas") if isinstance(resultado, dict) else None
+    if not stored_path or not isinstance(reordenacao, dict) or not reordenacao.get("alterada"):
+        return
+    reordenacao.pop("reordenar_na_leitura", None)  # reaproveitado de um envio em que a gravação falhou
+    provisorio = None
+    reordenado = None
+    try:
+        with open(stored_path, "rb") as arquivo:
+            conteudo = arquivo.read()
+        reordenado = reordenacao_paginas.reordenar_pdf(conteudo, reordenacao["ordem"])
+        destino = Path(stored_path)
+        provisorio = destino.with_name(f".{destino.name}.reordenando")
+        provisorio.write_bytes(reordenado)
+        os.replace(provisorio, destino)
+        reordenacao.pop("arquivo_original", None)  # reaproveitado de um envio que ainda guardava os dois
+        reordenacao["arquivo_reordenado"] = True
+        metrics.REORDENACAO_REGRAVACAO.add(1, {"resultado": "ok"})
+        logger.info("[JOB %s] PDF regravado com as páginas reordenadas", job_id)
+    except Exception as erro:
+        # O OCR já está na numeração nova. Se o PDF se deixa reordenar e só a
+        # gravação falhou (disco cheio), `/documents/{id}/view` o entrega na ordem
+        # nova a cada abertura. Se nem isso, o destaque cai na página errada e a
+        # Checagem mostra o aviso.
+        if reordenado is not None:
+            reordenacao.pop("arquivo_reordenado", None)
+            reordenacao["reordenar_na_leitura"] = True
+        else:
+            reordenacao["arquivo_reordenado"] = False
+        metrics.REORDENACAO_REGRAVACAO.add(1, {"resultado": "na_leitura" if reordenado is not None else "falhou"})
+        # O arquivo guardado continua o que chegou: o provisório sobraria sem ninguém apontar para ele.
+        if provisorio is not None:
+            provisorio.unlink(missing_ok=True)
+        logger.error("[JOB %s] Falha ao regravar o PDF reordenado: %s", job_id, type(erro).__name__)
+
+
 def _marca_oit_da_imagem(layout: dict | None, stored_path: str | None, resultado: dict) -> None:
-    """Marca da 1B do RX OIT que o OCR perdeu, lida na imagem do PDF e gravada no layout (ver `marca_oit_imagem`)."""
+    """Marca da 1B do RX OIT que o OCR perdeu, lida na imagem do PDF e gravada no layout (ver `marca_oit_imagem`).
+    Só com o arquivo guardado na mesma numeração de páginas do layout."""
     if not isinstance(resultado, dict):
+        return
+    reordenacao = resultado.get("reordenacao_paginas")
+    if isinstance(reordenacao, dict) and reordenacao.get("alterada") and not reordenacao.get("arquivo_reordenado"):
         return
     markdown = (resultado.get("ocr_result") or {}).get("text", "") or ""
     marca_oit_imagem.anotar_layout(layout, stored_path, markdown)
@@ -236,6 +285,8 @@ def refazer_envio(job: Job) -> None:
         logger.info("[JOB %s] Documento %s já estava gravado: job concluído na retomada", job.job_id, documento.id)
         return
 
+    # Interrompido depois de regravar as páginas em outra ordem, o guardado já é o reordenado: o OCR o lê de novo
+    # e a classificação chega à mesma ordem.
     if not guardado.exists():
         raise EnvioNaoRetomavel("PDF não encontrado")
 
@@ -973,6 +1024,16 @@ async def process_document_background(
                 )
                 resultado, layout = None, None
 
+        # O original pode ter sido ordenado por uma regra anterior: refaz só a ordem.
+        if resultado is not None and settings.REORDENAR_PAGINAS_NO_ENVIO:
+            try:
+                refeito = await asyncio.to_thread(reordenacao_paginas.refazer, resultado, layout, file_content)
+                if refeito is not None:
+                    resultado, layout = refeito
+                    logger.info("[JOB %s] Ordem das páginas refeita no reaproveitamento", job_id)
+            except Exception as erro_ordem:
+                logger.warning("[JOB %s] Ordem das páginas não refeita: %s", job_id, type(erro_ordem).__name__)
+
         # Processar documento
         if resultado is None:
             resultado = await workflow_service.processar_documento_completo(
@@ -983,8 +1044,10 @@ async def process_document_background(
                 clinic_id=clinic_id,
                 clinic_name=clinic_name,
                 contar_nas_metricas=not do_medico,
+                reordenar_paginas=settings.REORDENAR_PAGINAS_NO_ENVIO,
             )
             layout = layout_ocr.separar(resultado)
+        _reordenar_arquivo_guardado(stored_path, resultado, job_id)
         await asyncio.to_thread(_marca_oit_da_imagem, layout, stored_path, resultado)
 
         # Salvar documento no banco

@@ -14,7 +14,7 @@ let pdfjs: Promise<Pdfjs> | null = null
  * depende de APIs do DOM que o render no servidor não tem. O worker sai do
  * próprio bundle (mesma origem), sem CDN.
  */
-function carregarPdfjs(): Promise<Pdfjs> {
+export function carregarPdfjs(): Promise<Pdfjs> {
   pdfjs ??= import("pdfjs-dist").then((lib) => {
     lib.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url).toString()
     return lib
@@ -259,7 +259,7 @@ export function VisualizadorPdf({
 
   useEffect(() => {
     if (!destaque || !documento || !escala) return
-    // Sem caixa: o topo da página.
+    // Sem caixa (ir para a página inteira, pela aba Ordem das páginas): o topo da página.
     rolarAte(destaque.pagina, destaque.caixas.length ? Math.min(...destaque.caixas.map((c) => c.y)) : 0)
   }, [destaque, documento, escala, rolarAte])
 

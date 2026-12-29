@@ -24,7 +24,7 @@ import {
 import { ProcessResult } from "@/types/process"
 import { Download, Eye, Search, FileDown } from "lucide-react"
 import { cn } from "@/lib/utils"
-import { ClinicFilter } from "@/components/clinic-filter"
+import { ClinicFilter, clinicasDoFiltro } from "@/components/clinic-filter"
 import type { ClinicOption } from "@/hooks/use-clinic-options"
 import { CLASSE_TAG_REENVIO, rotuloReenvio } from "@/lib/reenvio"
 import { TagReenvio } from "@/components/tag-reenvio"
@@ -162,7 +162,11 @@ export function ResultsTable({
   const effectiveClinicFilter = serverMode ? (controlledClinicFilter ?? "all") : clinicFilter
   const effectiveCurrentPage = serverMode ? (controlledCurrentPage ?? 1) : currentPage
   const effectivePageSize = serverMode ? (controlledPageSize ?? defaultPageSize) : defaultPageSize
-  const selectedClinicName = clinicOptions.find((option) => option.id === effectiveClinicFilter)?.name
+  const selectedClinicIds = clinicasDoFiltro(effectiveClinicFilter)
+  const selectedClinicName =
+    selectedClinicIds.length === 1
+      ? clinicOptions.find((option) => option.id === selectedClinicIds[0])?.name
+      : undefined
 
   const filteredResults = serverMode
     ? results
@@ -177,7 +181,8 @@ export function ResultsTable({
           : false
         const matchesSearch = rawQuery ? matchesCPF || matchesText : true
         const matchesStatus = statusFilter === "all" ? true : result.status === statusFilter
-        const matchesClinic = clinicFilter === "all" ? true : result.clinicId === clinicFilter
+        const clinicas = clinicasDoFiltro(clinicFilter)
+        const matchesClinic = clinicas.length === 0 || clinicas.includes(result.clinicId ?? "")
         return matchesSearch && matchesStatus && matchesClinic
       })
 
@@ -327,7 +332,9 @@ export function ResultsTable({
             {paginatedResults.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={8} className="text-center py-8 text-muted-foreground">
-                  {effectiveClinicFilter !== "all"
+                  {selectedClinicIds.length > 1
+                    ? "Nenhum atendimento das clínicas selecionadas com os filtros atuais."
+                    : selectedClinicIds.length === 1
                     ? `Nenhum atendimento da ${selectedClinicName || "clínica selecionada"} com os filtros atuais.`
                     : "Nenhum resultado encontrado com os filtros selecionados."}
                 </TableCell>

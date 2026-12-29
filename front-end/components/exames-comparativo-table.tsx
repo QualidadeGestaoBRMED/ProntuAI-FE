@@ -456,12 +456,12 @@ function getConformidade(status: TabelaComparacaoItem['status'], rotuloExtra = "
   }
 }
 
-// Status exibido para o exame cujo laudo traz nome e CPF de outra pessoa. É
-// aviso: a IA não muda a decisão, o revisor confere.
+// Status exibido para o exame cujo laudo traz nome e CPF de outra pessoa. A IA
+// não muda a decisão, o revisor confere; mas é alerta, em vermelho (29/12/2026).
 const OUTRA_PESSOA = {
   label: "Laudo de outra pessoa",
-  icon: <AlertTriangleIcon className="inline-flex stroke-yellow-500" size={16} />,
-  color: "text-yellow-500",
+  icon: <AlertTriangleIcon className="inline-flex stroke-red-600" size={16} />,
+  color: "text-red-600",
 };
 
 // O mesmo aviso quando só o nome é diferente, sem CPF para confirmar: pode ser

@@ -1,18 +1,16 @@
 "use client"
 
 import { Fragment } from "react"
-import { AlertTriangleIcon } from "lucide-react"
 
-import { cn } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { DivergenciaPagina } from "@/types/localizacao"
 
 /**
  * Em que página o CPF ou o nome do paciente não bate (11/12/2026). Na Checklist
- * de Campos da Checagem e do Histórico/Pendentes, é um ícone ao lado do campo com
- * a mensagem ao passar o mouse (`AvisoDivergencia`); no cabeçalho da tela do
- * médico, a linha inteira. É aviso: não muda status nem decisão.
+ * de Campos da Checagem e do Histórico/Pendentes, é um selo vermelho no campo,
+ * com as páginas (`SeloDivergencia`). Desde 29/12/2026 todo alerta desse tipo
+ * tem o mesmo visual: CPF ou nome de outra pessoa e laudo sem nome. É aviso: não
+ * muda status nem decisão.
  */
 export type GrupoDivergencia = { frase: string; paginas: DivergenciaPagina[] }
 
@@ -44,91 +42,11 @@ export function divergenciasDoCampo(lista: DivergenciaPagina[], campo: string): 
 }
 
 /**
- * "⚠ Laudo sem o nome nas págs. 3 e 4 · Nome de outra pessoa na pág. 5". Com
- * `onPagina`, cada número leva o documento à página.
- */
-export function PaginasDivergentes({
-  grupos,
-  onPagina,
-  className,
-}: {
-  grupos: GrupoDivergencia[]
-  onPagina?: (d: DivergenciaPagina) => void
-  className?: string
-}) {
-  if (!grupos.length) return null
-  return (
-    <p className={cn("flex items-start gap-1.5 text-xs text-amber-800", className)}>
-      <AlertTriangleIcon className="mt-px size-3.5 shrink-0" aria-hidden />
-      <span>
-        {grupos.map((g, i) => (
-          <Fragment key={g.frase}>
-            {i > 0 && " · "}
-            {g.frase} {g.paginas.length === 1 ? "na pág." : "nas págs."}{" "}
-            {g.paginas.map((d, j) => (
-              <Fragment key={d.pagina}>
-                {j > 0 && (j === g.paginas.length - 1 ? " e " : ", ")}
-                {onPagina ? (
-                  <button
-                    type="button"
-                    className="font-medium underline underline-offset-2 hover:text-amber-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/50 rounded-sm"
-                    onClick={(e) => {
-                      // Dentro do campo da Checklist, que tem clique próprio (o React propaga pelo portal da dica).
-                      e.stopPropagation()
-                      onPagina(d)
-                    }}
-                    aria-label={`Ver a página ${d.pagina} no documento`}
-                  >
-                    {d.pagina}
-                  </button>
-                ) : (
-                  d.pagina
-                )}
-              </Fragment>
-            ))}
-          </Fragment>
-        ))}
-      </span>
-    </p>
-  )
-}
-
-/**
- * Só o ícone de aviso, ao lado do campo da Checklist; a mensagem ("Laudo sem
- * nome e sem CPF na pág. 5") vem numa caixa ao passar o mouse. Com `onPagina`,
- * os números da caixa continuam levando o documento à página.
- */
-export function AvisoDivergencia({
-  grupos,
-  onPagina,
-}: {
-  grupos: GrupoDivergencia[]
-  onPagina?: (d: DivergenciaPagina) => void
-}) {
-  if (!grupos.length) return null
-  const texto = grupos
-    .map((g) => `${g.frase} ${g.paginas.length === 1 ? "na pág." : "nas págs."} ${g.paginas.map((d) => d.pagina).join(", ")}`)
-    .join(" · ")
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span className="inline-flex shrink-0 text-amber-600" aria-label={texto} onClick={(e) => e.stopPropagation()}>
-          <AlertTriangleIcon className="size-4" aria-hidden />
-        </span>
-      </TooltipTrigger>
-      <TooltipContent side="top" className="max-w-80">
-        <PaginasDivergentes grupos={grupos} onPagina={onPagina} />
-      </TooltipContent>
-    </Tooltip>
-  )
-}
-
-/**
  * As páginas com CPF ou nome de outra pessoa (21/12/2026). São as que a Checagem
  * pede para conferir antes de aprovar, e o único alerta de outra pessoa da
  * Checklist fica no campo "Nome do paciente". Uma por página: com o CPF da outra
  * pessoa na página, vale o CPF (a prova mais forte); o nome vem de qualquer uma.
- * O laudo sem nome (ausente) continua só aviso, no ícone do campo.
+ * O laudo sem nome (ausente) fica de fora: é selo no próprio campo, sem conferência.
  */
 export function paginasDeOutraPessoa(lista: DivergenciaPagina[]): DivergenciaPagina[] {
   const porPagina = new Map<number, DivergenciaPagina>()
@@ -147,7 +65,7 @@ export function paginasDeOutraPessoa(lista: DivergenciaPagina[]): DivergenciaPag
   return Array.from(porPagina.values()).sort((a, b) => a.pagina - b.pagina)
 }
 
-/** Só o laudo sem nome (ausente): o aviso que continua no ícone do campo. */
+/** Só o laudo sem nome (ausente): o selo que fica no próprio campo, sem conferência. */
 export function divergenciasAusentes(lista: DivergenciaPagina[]): DivergenciaPagina[] {
   return lista.filter((d) => d.tipo === "ausente")
 }
@@ -165,10 +83,73 @@ export function rotuloPaginas(paginas: number[]): string {
 }
 
 /**
+ * O selo vermelho de divergência no campo da Checklist: "Laudo sem o nome · págs.
+ * 3 e 4", "Dados de outra pessoa · pág. 5". Com `onPagina`, cada número leva o
+ * documento à página. É o visual único dos alertas de CPF/nome (29/12/2026).
+ */
+export function SeloDivergencia({
+  rotulo,
+  paginas,
+  onPagina,
+}: {
+  rotulo: string
+  paginas: DivergenciaPagina[]
+  onPagina?: (d: DivergenciaPagina) => void
+}) {
+  const unicas = paginas.filter((d, i) => paginas.findIndex((o) => o.pagina === d.pagina) === i)
+  if (!unicas.length) return null
+  return (
+    <Badge variant="secondary" className="shrink-0 bg-red-100 text-red-800">
+      {rotulo} · {unicas.length === 1 ? "pág." : "págs."}{" "}
+      {unicas.map((d, j) => (
+        <Fragment key={d.pagina}>
+          {j > 0 && (j === unicas.length - 1 ? " e " : ", ")}
+          {onPagina ? (
+            <button
+              type="button"
+              className="rounded-sm font-semibold underline underline-offset-2 hover:text-red-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/50"
+              onClick={(e) => {
+                // Dentro do campo da Checklist, que tem clique próprio.
+                e.stopPropagation()
+                onPagina(d)
+              }}
+              aria-label={`Ver a página ${d.pagina} no documento`}
+              title={`Ver a página ${d.pagina} no documento`}
+            >
+              {d.pagina}
+            </button>
+          ) : (
+            d.pagina
+          )}
+        </Fragment>
+      ))}
+    </Badge>
+  )
+}
+
+/** Um selo por frase do campo ("Laudo sem o nome", "CPF de outra pessoa"...). */
+export function SelosDivergencia({
+  grupos,
+  onPagina,
+}: {
+  grupos: GrupoDivergencia[]
+  onPagina?: (d: DivergenciaPagina) => void
+}) {
+  if (!grupos.length) return null
+  return (
+    <>
+      {grupos.map((g) => (
+        <SeloDivergencia key={g.frase} rotulo={g.frase} paginas={g.paginas} onPagina={onPagina} />
+      ))}
+    </>
+  )
+}
+
+/**
  * O selo do campo "Nome do paciente" quando há página de outra pessoa: no lugar
- * do "Encontrado" verde, que dizia o contrário do aviso. Com o CPF da outra pessoa
- * é vermelho (outra pessoa de fato); só o nome, âmbar (pode ser nome mal lido).
- * Depois da conferência do revisor, "Conferido pelo revisor".
+ * do "Encontrado" verde, que dizia o contrário do aviso. "Dados de outra pessoa"
+ * com o CPF dela, "Outro nome" só com o nome; os dois em vermelho. Depois da
+ * conferência do revisor, "Conferido pelo revisor".
  */
 export function SeloOutraPessoa({
   divergencias,
@@ -189,37 +170,7 @@ export function SeloOutraPessoa({
     )
   }
   const cpf = divergencias.some((d) => d.campo === "cpf")
-  const paginas = divergencias.filter((d, i) => divergencias.findIndex((o) => o.pagina === d.pagina) === i)
   return (
-    <Badge
-      variant="secondary"
-      className={cn("shrink-0", cpf ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-900")}
-    >
-      {cpf ? "Dados de outra pessoa" : "Outro nome"} · {paginas.length === 1 ? "pág." : "págs."}{" "}
-      {paginas.map((d, j) => (
-        <Fragment key={d.pagina}>
-          {j > 0 && (j === paginas.length - 1 ? " e " : ", ")}
-          {onPagina ? (
-            <button
-              type="button"
-              className={cn(
-                "rounded-sm font-semibold underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2",
-                cpf ? "hover:text-red-950 focus-visible:ring-red-400/50" : "hover:text-amber-950 focus-visible:ring-amber-400/50",
-              )}
-              onClick={(e) => {
-                e.stopPropagation()
-                onPagina(d)
-              }}
-              aria-label={`Ver a página ${d.pagina} no documento`}
-              title={`Ver a página ${d.pagina} no documento`}
-            >
-              {d.pagina}
-            </button>
-          ) : (
-            d.pagina
-          )}
-        </Fragment>
-      ))}
-    </Badge>
+    <SeloDivergencia rotulo={cpf ? "Dados de outra pessoa" : "Outro nome"} paginas={divergencias} onPagina={onPagina} />
   )
 }

@@ -1,0 +1,335 @@
+{
+  "uid": "prontuai-reordenacao",
+  "title": "ProntuAI - Reordenação de páginas",
+  "tags": [
+    "prontuai"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "5m",
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "row",
+      "title": "Reordenação de páginas (envio da clínica)",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "title": "Documentos reordenados (24h)",
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 0,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum(increase(prontuai_reordenacao_documentos_total{resultado=~\"alterada|mantida\"}[24h]))",
+          "refId": "A",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "description": "Documentos que passaram pela reordenação e foram classificados (ordem alterada ou mantida)."
+    },
+    {
+      "type": "stat",
+      "title": "Ordem alterada (24h)",
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 6,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum(increase(prontuai_reordenacao_documentos_total{resultado=\"alterada\"}[24h])) / sum(increase(prontuai_reordenacao_documentos_total{resultado=~\"alterada|mantida\"}[24h]))",
+          "refId": "A",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "description": "Simulação em dezembro (5.351 docs): 64,7%."
+    },
+    {
+      "type": "stat",
+      "title": "Página sem tipo (% dos docs, 24h)",
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 12,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum(increase(prontuai_reordenacao_sinais_total{sinal=\"sem_tipo\"}[24h])) / sum(increase(prontuai_reordenacao_documentos_total{resultado=~\"alterada|mantida\"}[24h]))",
+          "refId": "A",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#2f9e44",
+                "value": null
+              },
+              {
+                "color": "#f59f00",
+                "value": 0.25
+              },
+              {
+                "color": "#e03131",
+                "value": 0.35
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "description": "Documentos com página que o classificador não reconheceu. Referência de dezembro: 17,1%. A lista sai do scripts/auditar_reordenacao.py."
+    },
+    {
+      "type": "stat",
+      "title": "Falhas (24h)",
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 18,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum(increase(prontuai_reordenacao_documentos_total{resultado=~\"erro|nao_aplicada\"}[24h]) or vector(0)) + sum(increase(prontuai_reordenacao_regravacao_total{resultado=~\"falhou|na_leitura\"}[24h]) or vector(0))",
+          "refId": "A",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#2f9e44",
+                "value": null
+              },
+              {
+                "color": "#e03131",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "description": "erro/nao_aplicada: o documento seguiu na ordem de chegada. falhou: o PDF não foi regravado e o clique pode cair na página errada. na_leitura: o PDF é reordenado a cada abertura."
+    },
+    {
+      "type": "timeseries",
+      "title": "Sinais de ordem possivelmente errada (% dos documentos, janela de 6h)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Cada sinal aponta onde corrigir em reordenacao_paginas.py (ONDE_CORRIGIR). Referência de dezembro: sem_tipo 17,1%, entre_folhas_do_mesmo_exame 9,9%, sem_aso 4,1%, numeracao_partida 1,0%.",
+      "targets": [
+        {
+          "expr": "sum by (sinal) (increase(prontuai_reordenacao_sinais_total[6h])) / on() group_left() sum(increase(prontuai_reordenacao_documentos_total{resultado=~\"alterada|mantida\"}[6h]))",
+          "legendFormat": "{{sinal}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Documentos por resultado (por hora)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum by (resultado) (increase(prontuai_reordenacao_documentos_total[1h]))",
+          "legendFormat": "{{resultado}}",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (resultado) (increase(prontuai_reordenacao_regravacao_total[1h]))",
+          "legendFormat": "regravação {{resultado}}",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "barchart",
+      "title": "Páginas por tipo (24h)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 15
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sort_desc(sum by (tipo) (increase(prontuai_reordenacao_paginas_total[24h])))",
+          "legendFormat": "{{tipo}}",
+          "refId": "A",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "options": {
+        "orientation": "horizontal",
+        "xTickLabelRotation": 0,
+        "legend": {
+          "showLegend": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#3987e5"
+          },
+          "custom": {
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "text",
+      "title": "Onde ver os casos e corrigir",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 15
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "Os números daqui são só contagem. Para saber **quais documentos e páginas** e **onde corrigir**:\n\n```\n./ops/reordenacao/auditar_producao.sh --desde AAAA-MM-DD\n```\n\nTraz `resumo.txt`, `casos.csv` (página, tipo, vizinhas, título, onde corrigir) e `titulos_sem_tipo.csv` (títulos que o classificador não reconheceu, do mais frequente) para `~/Downloads/auditoria_reordenacao/`.\n\nDepois de corrigir `back-end/app/services/reordenacao_paginas.py`, rode o script **local** contra uma cópia do banco no mesmo período: os sinais têm de cair e a coluna *mudaria* mostra quantos documentos mudam de ordem. Mudou a classificação, suba `VERSAO`."
+      }
+    }
+  ]
+}

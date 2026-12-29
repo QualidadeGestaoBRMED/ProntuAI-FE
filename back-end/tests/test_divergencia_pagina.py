@@ -180,22 +180,50 @@ FICHA_2 = ["Exame Físico", "Ficha Clínica Ocupacional", "Paciente orientado e 
            *["Normal"] * 7, "Médico Examinador", "Paciente"]  # assinaturas no rodapé
 
 
-def _ausentes_em(paginas, inicio):
+def _ausentes_em(paginas, inicio, reordenacao=None):
     titulo = {"x": 0, "y": 0, "w": 1, "h": 1}
     respostas = [_resposta(*[(texto, 0.05 * i) for i, texto in enumerate(pagina, 1)]) for pagina in paginas]
     achados = divergencia_pagina.divergencias(
-        _linhas_de(*respostas), {inicio: titulo}, set(), "MARIA FICTICIA DA SILVA", None, None
+        _linhas_de(*respostas), {inicio: titulo}, set(), "MARIA FICTICIA DA SILVA", None, None, reordenacao
     )
     return [a["pagina"] for a in achados]
 
 
 def test_segunda_folha_da_ficha_vale_o_nome_da_primeira():
     assert _ausentes_em([FICHA_1, FICHA_2], 2) == []
+    lado_a_lado = {"ordem": [3, 4], "tipos": ["outro", "outro", "ficha_clinica", "ficha_clinica"]}
+    assert _ausentes_em([FICHA_1, FICHA_2], 2, lado_a_lado) == []
+
+
+def test_pagina_que_a_reordenacao_aproximou_continua_com_o_aviso():
+    aproximadas = {"ordem": [1, 3, 2], "tipos": ["ficha_clinica", "outro", "ficha_clinica"]}
+    assert _ausentes_em([FICHA_1, FICHA_2, ["Declaração"]], 2, aproximadas) == [2]
 
 
 @pytest.mark.parametrize("campo", ["Nome:", "Nome do Colaborador:", "Paciente", "Idade"])
 def test_formulario_com_identificacao_em_branco_continua_com_o_aviso(campo):
     assert _ausentes_em([FICHA_1, ["Ficha Médica", campo, "Exame Físico"]], 2) == [2]
+
+
+@pytest.mark.parametrize("linha, avisa", [
+    ("DATA: 10/12/26 NOME: Ria Ficticia da Silva", False),  # letra de mão: o OCR perdeu o começo do nome
+    ("DATA: 10/12/26 NOME: Joana Inventada de Souza", True),
+    ("DATA: 10/12/26 NOME DA MÃE: Ria Ficticia da Silva", True),
+    ("MÉDICO EXAMINADOR NOME: Ria Ficticia da Silva", True),
+])
+def test_nome_depois_de_outro_campo_na_mesma_linha(linha, avisa):
+    questionario = ["QUESTIONÁRIO DE EPILEPSIA", "1. Teve crises?", linha, "ASSINATURA DO COLABORADOR"]
+    assert _ausentes_em([questionario], 1) == ([1] if avisa else [])
+
+
+def test_aviso_marca_o_nome_que_vem_depois_de_outro_campo():
+    linhas = _linhas_de(_resposta(("QUESTIONÁRIO DE EPILEPSIA", 0.1), ("DATA: 10/12/26 NOME: Joana Inventada", 0.8)))
+    titulo = {"x": 0, "y": 0.1, "w": 1, "h": 0.02}
+    (achado,) = divergencia_pagina.divergencias(linhas, {1: titulo}, set(), "MARIA FICTICIA DA SILVA", None)
+    caixa = achado["caixas"][0]
+    nome = linhas[1].texto.index("Joana")
+    assert caixa == layout_ocr.caixa_json(layout_ocr.caixa_do_trecho(linhas[1], nome, len(linhas[1].texto)))
+    assert caixa["x"] > linhas[1].caixa[0] / layout_ocr.ESCALA
 
 
 def test_folha_anterior_de_outro_exame_nao_conta():

@@ -189,6 +189,28 @@ try:
         "prontuai_aviso_outra_pessoa",
         description="Avisos de laudo de outra pessoa, e se a outra pessoa foi confirmada como paciente em outro documento",
     )
+    # Reordenação das páginas no envio da clínica (`reordenacao_paginas`), sem
+    # gabarito humano: o denominador é REORDENACAO_DOCUMENTOS. Atributos bounded:
+    # `resultado` (alterada | mantida | nao_aplicada | erro), `tipo` (os ~15 de
+    # ORDEM_TIPOS), `sinal` (as chaves de ONDE_CORRIGIR) e o `resultado` da
+    # regravação (ok | na_leitura | falhou). Os casos em si saem pelo
+    # `scripts/auditar_reordenacao.py`, nunca como atributo.
+    REORDENACAO_DOCUMENTOS = _meter.create_counter(
+        "prontuai_reordenacao_documentos",
+        description="Documentos que passaram pela reordenação de páginas, por resultado",
+    )
+    REORDENACAO_PAGINAS = _meter.create_counter(
+        "prontuai_reordenacao_paginas",
+        description="Páginas classificadas pela reordenação, por tipo",
+    )
+    REORDENACAO_SINAIS = _meter.create_counter(
+        "prontuai_reordenacao_sinais",
+        description="Documentos com sinal de ordem possivelmente errada, por sinal",
+    )
+    REORDENACAO_REGRAVACAO = _meter.create_counter(
+        "prontuai_reordenacao_regravacao",
+        description="Regravação do PDF guardado na ordem nova, por resultado",
+    )
 
 except ImportError:  # pragma: no cover - ambiente sem opentelemetry-api
     logger.warning("opentelemetry-api não instalado; métricas de negócio desabilitadas")
@@ -219,3 +241,7 @@ except ImportError:  # pragma: no cover - ambiente sem opentelemetry-api
     CLIQUE_LAUDO = _NoopInstrument()
     AVISO_DATA_ANTIGA = _NoopInstrument()
     AVISO_OUTRA_PESSOA = _NoopInstrument()
+    REORDENACAO_DOCUMENTOS = _NoopInstrument()
+    REORDENACAO_PAGINAS = _NoopInstrument()
+    REORDENACAO_SINAIS = _NoopInstrument()
+    REORDENACAO_REGRAVACAO = _NoopInstrument()
