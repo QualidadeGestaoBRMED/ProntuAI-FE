@@ -25,7 +25,7 @@ from app.models.document import (
 from app.core.logging import set_audit_context
 from app.core.config import settings
 from app.core import metrics
-from app.services import drive_service, reordenacao_paginas
+from app.services import arquivo_documento, drive_service, reordenacao_paginas
 from app.services.review_timing import sanitizar_review_timing
 from app.services.conduta import fila_aprovacao as fila_conduta
 from app.services.conduta import alteracao as alteracao_medico
@@ -882,60 +882,8 @@ async def view_document(document_id: str, current_user: User = Depends(require_d
                     detail="Você não tem permissão para acessar este documento"
                 )
 
-        base_dir = os.path.abspath(settings.DOCUMENT_STORAGE_DIR)
-        base_dir_prefix = base_dir + os.sep
-        candidate_paths: list[str] = []
         file_path = getattr(document, "file_path", None)
-
-        def add_candidate(path: str | None) -> None:
-            if not path:
-                return
-            if path not in candidate_paths:
-                candidate_paths.append(path)
-
-        def safe_filename(filename: str | None) -> str:
-            base = os.path.basename(filename or "documento")
-            safe = re.sub(r"[^A-Za-z0-9._-]", "_", base)
-            return safe or "documento"
-
-        add_candidate(file_path)
-        # Se vier path relativo, resolve dentro do diretório de uploads
-        if file_path and not os.path.isabs(file_path):
-            add_candidate(os.path.join(base_dir, file_path))
-        # Fallback para paths absolutos antigos: tenta basename no diretório atual
-        if file_path:
-            add_candidate(os.path.join(base_dir, os.path.basename(file_path)))
-
-        # Fallback por NOME do arquivo, só para registros antigos sem file_path
-        # persistido. O `if not file_path` não é detalhe: o casamento por sufixo
-        # abaixo aceita qualquer "<prefixo>_<nome_sanitizado>", e nomes originais
-        # repetem muito neste domínio (exame.pdf, resultado.pdf). Com file_path
-        # gravado e o arquivo ausente — o que passou a ser comum depois do
-        # arquivamento no Drive — este fallback encontraria o arquivo de OUTRO
-        # paciente com o mesmo nome original e o serviria como se fosse deste
-        # documento; pior, o update logo abaixo gravaria esse caminho errado no
-        # file_path, tornando a troca permanente. Quando há file_path, arquivo
-        # ausente tem de virar 404/410, nunca o PDF de outra pessoa.
-        if not file_path:
-            original_safe_name = safe_filename(document.filename)
-            add_candidate(os.path.join(base_dir, original_safe_name))
-            try:
-                for entry in os.scandir(base_dir):
-                    if not entry.is_file():
-                        continue
-                    if entry.name == original_safe_name or entry.name.endswith(f"_{original_safe_name}"):
-                        add_candidate(entry.path)
-            except FileNotFoundError:
-                pass
-
-        resolved_path: str | None = None
-        for candidate in candidate_paths:
-            abs_candidate = os.path.abspath(candidate)
-            if not abs_candidate.startswith(base_dir_prefix):
-                continue
-            if os.path.exists(abs_candidate):
-                resolved_path = abs_candidate
-                break
+        resolved_path = arquivo_documento.localizar(document)
 
         if not resolved_path:
             # Arquivado pela política de retenção e sumiço por defeito exigem
