@@ -12,8 +12,9 @@ A regra da análise:
   (`workflow_service.aplicar_regras_do_laudo`). O exame cujo laudo estava na página excluída deixa de ser encontrado
   (`_marcar_laudos_excluidos`), e o status da IA acompanha.
 
-O documento passa a ser o PDF editado, e das páginas que saíram fica guardado um PDF só com elas, que refaz o de antes
-(`app/services/paginas_excluidas.py`). O log diz quem, quando, que página era e de que tipo, não o que havia nela.
+O PDF guardado não muda (decisão de 29/12/2026): continua o reordenado no envio, completo, e é ele que vai para o Drive.
+A edição é só a `ordem` em `result_payload.edicao_paginas`, com as páginas do arquivo que aparecem e em que posição, e o
+PDF editado é montado na leitura (`pdf_editado`). O log diz quem, quando, que página era e de que tipo.
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from app.services import identidade_laudo, layout_ocr, localizacao_exames, paginas_excluidas, reordenacao_paginas
+from app.services import identidade_laudo, layout_ocr, localizacao_exames, reordenacao_paginas
 from app.services import validacao_service, workflow_service
 
 REGRA_AJUSTE = "pagina_excluida"
@@ -40,9 +41,6 @@ class EdicaoImpossivel(RuntimeError):
 
 @dataclass
 class Edicao:
-    conteudo: bytes
-    # PDF só com as páginas que saíram; None quando mudou só a ordem.
-    conteudo_excluidas: Optional[bytes]
     markdown: str
     layout: Optional[dict]
     payload: dict
@@ -65,6 +63,18 @@ def versao(payload: Any) -> int:
     """Quantas edições o documento já teve."""
     edicao = payload.get("edicao_paginas") if isinstance(payload, dict) else None
     return int(edicao.get("versao") or 0) if isinstance(edicao, dict) else 0
+
+
+def ordem_no_arquivo(payload: Any) -> Optional[list[int]]:
+    """A página do arquivo guardado que está em cada posição do documento editado. None quando ninguém editou."""
+    edicao = payload.get("edicao_paginas") if isinstance(payload, dict) else None
+    return edicao.get("ordem") if isinstance(edicao, dict) else None
+
+
+def pdf_editado(payload: Any, conteudo: bytes) -> Optional[bytes]:
+    """O PDF como o revisor deixou, montado a partir do arquivo guardado. None quando ninguém editou."""
+    ordem = ordem_no_arquivo(payload)
+    return reordenacao_paginas.reordenar_pdf(conteudo, ordem, parcial=True) if ordem else None
 
 
 def bloqueio(document: Any) -> Optional[str]:
@@ -298,7 +308,8 @@ def _reanalisar(payload: dict, antes: str, depois: str, ordem: list[int], run_id
 def editar(payload: dict, markdown: str, layout: Optional[dict], conteudo: bytes, ordem: list[int], run_id: str) -> Edicao:
     """
     O documento com as páginas na `ordem`: o número atual de cada página que fica, na posição nova. A página que não
-    está na `ordem` sai. Não grava nada.
+    está na `ordem` sai. `conteudo` é o arquivo guardado, lido só para saber se o PDF editado pode ser montado. Não grava
+    nada.
     """
     divisao = reordenacao_paginas._dividir(markdown)
     if divisao is None:
@@ -313,22 +324,23 @@ def editar(payload: dict, markdown: str, layout: Optional[dict], conteudo: bytes
 
     reordenacao = payload.get("reordenacao_paginas")
     try:
-        if isinstance(reordenacao, dict) and reordenacao.get("reordenar_na_leitura"):
+        atual = ordem_no_arquivo(payload)
+        if atual is None and isinstance(reordenacao, dict) and reordenacao.get("reordenar_na_leitura"):
             # O envio não conseguiu regravar o arquivo: ele ainda está na ordem em que chegou.
-            conteudo = reordenacao_paginas.reordenar_pdf(conteudo, reordenacao["ordem"])
-        if reordenacao_paginas.contar_paginas(conteudo) != total:
+            atual = reordenacao["ordem"]
+        no_disco = reordenacao_paginas.contar_paginas(conteudo)
+        if (len(atual) if atual else no_disco) != total:
             raise EdicaoImpossivel("O PDF e a leitura têm números de página diferentes, e ele não pode ser editado.")
-        novo_conteudo = reordenacao_paginas.reordenar_pdf(conteudo, ordem, parcial=True)
-        fora = sorted(set(range(1, total + 1)) - set(ordem))
-        conteudo_excluidas = paginas_excluidas.separar(conteudo, fora)
-        impressoes = paginas_excluidas.conferir(conteudo, novo_conteudo, ordem, conteudo_excluidas, fora)
+        atual = atual or list(range(1, total + 1))
+        no_arquivo = [atual[n - 1] for n in ordem]
+        reordenacao_paginas.reordenar_pdf(conteudo, no_arquivo, parcial=True)
     except EdicaoImpossivel:
         raise
     except Exception as erro:
         raise EdicaoImpossivel("Este PDF não pode ser regravado.") from erro
 
     tipos = tipos_das_paginas(payload, markdown)
-    excluidas = [{"pagina": n, "tipo": tipos[n - 1], "sha256": sha} for n, sha in zip(fora, impressoes)]
+    excluidas = [{"pagina": n, "tipo": tipos[n - 1]} for n in range(1, total + 1) if n not in set(ordem)]
     novo_markdown = reordenacao_paginas.renumerar_markdown(markdown, ordem, parcial=True)
     if excluidas:
         editado = _reanalisar(payload, markdown, novo_markdown, ordem, run_id)
@@ -353,12 +365,11 @@ def editar(payload: dict, markdown: str, layout: Optional[dict], conteudo: bytes
     editado["edicao_paginas"] = {
         "versao": versao(payload) + 1,
         "paginas_excluidas": int(anterior.get("paginas_excluidas") or 0) + len(excluidas),
+        "ordem": no_arquivo,
     }
 
     encontrados = {i["exame"] for i in _comparativo(editado) if i.get("status") == "encontrado"}
     return Edicao(
-        conteudo=novo_conteudo,
-        conteudo_excluidas=conteudo_excluidas,
         markdown=novo_markdown,
         layout=_layout_editado(layout, ordem),
         payload=editado,

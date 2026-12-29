@@ -69,7 +69,7 @@ function LinhaDoHistorico({ edicao }: { edicao: EdicaoRegistrada }) {
 
 /**
  * Edição das páginas do PDF na Checagem (STC-1411): arrastar para mudar a ordem, excluir, desfazer e salvar. Nada muda
- * no documento até salvar. Ao salvar, o documento passa a ser o PDF editado; as páginas excluídas ficam guardadas à parte.
+ * no documento até salvar. O arquivo guardado continua completo; a edição vale para o que se vê.
  */
 export function EditorPaginas({
   aberto,

@@ -22,7 +22,7 @@ from PyPDF2 import PdfReader, PdfWriter
 from app.models.document import Document
 from app.models.user import User, UserRole
 from app.services import edicao_paginas as ep
-from app.services import layout_ocr, localizacao_exames, paginas_excluidas, reenvio_service, workflow_service
+from app.services import layout_ocr, localizacao_exames, reenvio_service, workflow_service
 
 CPF = "529.982.247-25"
 PAGINAS = [
@@ -78,6 +78,11 @@ def _editar(ordem, payload=None, paginas=PAGINAS):
     return ep.editar(payload or _resultado(), markdown, layout, _pdf(len(paginas)), ordem, "teste")
 
 
+def _editado(e) -> list[int]:
+    """As páginas que a tela mostra, montadas a partir do arquivo guardado."""
+    return _paginas_do_pdf(ep.pdf_editado(e.payload, _pdf(4)))
+
+
 def _status(payload: dict) -> dict:
     return {i["exame"]: i["status"] for i in payload["tabela_comparacao"]}
 
@@ -88,7 +93,7 @@ def _status(payload: dict) -> dict:
 
 def test_reordenar_muda_pdf_texto_e_posicoes_juntos_e_mantem_o_veredito():
     e = _editar([1, 4, 2, 3])
-    assert _paginas_do_pdf(e.conteudo) == [1, 4, 2, 3]
+    assert _editado(e) == [1, 4, 2, 3]
     linhas = layout_ocr.alinhar(e.markdown, e.layout)
     assert [l.pagina for l in linhas if l.texto == "ELETROENCEFALOGRAMA"] == [2]
     exames, _ = localizacao_exames.localizar_exames(linhas, e.payload)
@@ -97,7 +102,7 @@ def test_reordenar_muda_pdf_texto_e_posicoes_juntos_e_mantem_o_veredito():
     assert set(_status(e.payload).values()) == {"encontrado"}
     assert e.excluidas == [] and e.exames_sem_laudo == []
     assert e.payload["ocr_result"]["text"] == e.markdown
-    assert e.payload["edicao_paginas"] == {"versao": 1, "paginas_excluidas": 0}
+    assert e.payload["edicao_paginas"] == {"versao": 1, "paginas_excluidas": 0, "ordem": [1, 4, 2, 3]}
 
 
 def test_reordenar_troca_a_pagina_dos_avisos_e_do_motivo():
@@ -122,7 +127,7 @@ def test_reordenacao_do_envio_continua_apontando_para_a_pagina_de_chegada():
     e = _editar([1, 3, 2], payload)
     reordenacao = e.payload["reordenacao_paginas"]
     assert reordenacao["ordem"] == [2, 4, 1]
-    assert [(x["pagina"], x["tipo"]) for x in e.excluidas] == [(4, "outro")]
+    assert e.excluidas == [{"pagina": 4, "tipo": "outro"}]
     assert ep.tipos_das_paginas(e.payload, e.markdown) == ["aso", "laboratorio", "audiometria"]
 
 
@@ -131,7 +136,7 @@ def test_arquivo_que_o_envio_nao_regravou_entra_na_ordem_do_texto_antes_da_edica
         "versao": 3, "ordem": [4, 3, 2, 1], "tipos": ["outro"] * 4, "alterada": True, "reordenar_na_leitura": True,
     })
     e = _editar([2, 1, 3, 4], payload)
-    assert _paginas_do_pdf(e.conteudo) == [3, 4, 2, 1]
+    assert _editado(e) == [3, 4, 2, 1]
     assert "reordenar_na_leitura" not in e.payload["reordenacao_paginas"]
 
 
@@ -149,7 +154,7 @@ def test_exame_cujo_laudo_saiu_deixa_de_ser_encontrado(pagina, exame):
     assert e.payload["validation_result"]["exames_faltantes"] == [exame]
     assert exame in e.payload["validation_result"]["analysis"]
     assert workflow_service.decisao_da_ia(e.payload) == "pending"
-    assert len(_paginas_do_pdf(e.conteudo)) == 3
+    assert len(_editado(e)) == 3
     assert {l[0] for l in e.layout["linhas"]} == {1, 2, 3}
 
 
@@ -210,9 +215,10 @@ def test_a_edicao_nao_altera_o_resultado_recebido_e_conta_as_edicoes():
     payload = _resultado()
     primeira = _editar([1, 2, 3], payload)
     assert "edicao_paginas" not in payload and _status(payload)["ELETROENCEFALOGRAMA"] == "encontrado"
-    segunda = ep.editar(primeira.payload, primeira.markdown, primeira.layout, primeira.conteudo, [2, 1], "t")
-    assert segunda.payload["edicao_paginas"] == {"versao": 2, "paginas_excluidas": 2}
-    assert _paginas_do_pdf(segunda.conteudo) == [2, 1]
+    # O arquivo guardado é sempre o mesmo, com as 4 páginas.
+    segunda = ep.editar(primeira.payload, primeira.markdown, primeira.layout, _pdf(4), [3, 1], "t")
+    assert segunda.payload["edicao_paginas"] == {"versao": 2, "paginas_excluidas": 2, "ordem": [3, 1]}
+    assert _editado(segunda) == [3, 1]
 
 
 @pytest.mark.parametrize("ordem", [[], [1, 1, 2, 3], [1, 2, 3, 9], [0, 1, 2, 3], [1, 2, 3, 4]])
@@ -252,7 +258,7 @@ class BancoFalso:
             id="d1", uploaded_by_user_id="u", filename="exame.pdf", file_path=str(arquivo), ocr_markdown=markdown,
             result_payload=_resultado(), validation_status="validated", updated_at=datetime.now(timezone.utc),
         )
-        self.log, self.conflito, self.compartilhado, self.decisao = [], False, False, None
+        self.log, self.conflito = [], False
 
     def get_document_by_id(self, _id):
         return self.documento if _id == "d1" else None
@@ -262,9 +268,6 @@ class BancoFalso:
 
     def edicoes_paginas(self, _id):
         return list(reversed(self.log))
-
-    def arquivo_em_outro_documento(self, _arquivo, _id):
-        return self.compartilhado
 
     def gravar_edicao_paginas(self, _id, *, lido_em, layout, edicao, **campos):
         if self.conflito or lido_em != self.documento.updated_at:
@@ -316,19 +319,19 @@ def tela(monkeypatch, tmp_path):
 URL = "/v1/documents/d1/paginas"
 
 
-def test_rota_edita_guarda_so_a_pagina_excluida_e_registra_quem_foi(tela):
+def _arquivo_intacto(tela):
+    """O PDF guardado continua um só, completo."""
+    assert [str(a) for a in tela.pasta.iterdir()] == [tela.banco.documento.file_path]
+    assert _paginas_do_pdf((tela.pasta / "job_exame.pdf").read_bytes()) == [1, 2, 3, 4]
+
+
+def test_rota_edita_sem_tocar_no_arquivo_e_registra_quem_foi(tela):
     r = tela.cliente.put(URL, json={"ordem": [1, 3, 2], "versao": 0})
     assert r.status_code == 200, r.text
     assert r.json()["exames_sem_laudo"] == ["ELETROENCEFALOGRAMA"]
     assert (r.json()["status_antes"], r.json()["status_depois"]) == ("validated", "pending")
-    # O documento passa a ser o editado, e do de antes fica só a página que saiu.
-    editado = tela.pasta / tela.banco.documento.file_path
-    assert editado.name.endswith("_job_exame.pdf") and editado.name != "job_exame.pdf"
-    assert _paginas_do_pdf(editado.read_bytes()) == [1, 3, 2]
-    guardado = tela.pasta / tela.banco.log[0]["arquivo_excluidas"]
-    assert guardado.name.startswith("excluidas_d1_ed1-") and _paginas_do_pdf(guardado.read_bytes()) == [4]
-    assert {a.name for a in tela.pasta.iterdir()} == {editado.name, guardado.name}
-    assert set(tela.cliente.get(URL).json()["historico"][0]["excluidas"][0]) == {"pagina", "tipo"}
+    _arquivo_intacto(tela)
+    assert _paginas_do_pdf(ep.pdf_editado(tela.banco.documento.result_payload, _pdf(4))) == [1, 3, 2]
 
     estado = tela.cliente.get(URL).json()
     assert estado["versao"] == 1 and estado["bloqueio"] is None
@@ -340,13 +343,12 @@ def test_rota_edita_guarda_so_a_pagina_excluida_e_registra_quem_foi(tela):
     assert "Fulana" not in str(trilha) and CPF not in str(trilha)
 
 
-def test_segunda_edicao_nao_empilha_prefixo_no_nome(tela):
-    tela.cliente.put(URL, json={"ordem": [1, 3, 2, 4], "versao": 0})
-    r = tela.cliente.put(URL, json={"ordem": [2, 1, 3, 4], "versao": 1})
-    assert r.status_code == 200
-    arquivo = tela.pasta / tela.banco.documento.file_path
-    assert arquivo.name.startswith("ed2-") and arquivo.name.count("ed") == 1
-    assert _paginas_do_pdf(arquivo.read_bytes()) == [3, 1, 2, 4]
+def test_edicoes_seguidas_valem_sobre_o_mesmo_arquivo(tela):
+    for versao, ordem in enumerate([[3, 1, 4], [2, 3, 1], [3, 1]]):
+        assert tela.cliente.put(URL, json={"ordem": ordem, "versao": versao}).status_code == 200
+    _arquivo_intacto(tela)
+    # [3, 1, 4] → [1, 4, 3] → [3, 1]
+    assert tela.banco.documento.result_payload["edicao_paginas"] == {"versao": 3, "paginas_excluidas": 2, "ordem": [3, 1]}
 
 
 @pytest.mark.parametrize("papel", [UserRole.SENDER, UserRole.CURATOR, UserRole.AUDITOR, UserRole.MEDICO])
@@ -377,7 +379,8 @@ def test_conflito_mantem_o_documento_no_arquivo_de_antes(tela):
     assert tela.cliente.put(URL, json={"ordem": [2, 1, 3, 4], "versao": 5}).status_code == 409
     tela.banco.conflito = True
     assert tela.cliente.put(URL, json={"ordem": [2, 1, 3, 4], "versao": 0}).status_code == 409
-    assert [a.name for a in tela.pasta.iterdir()] == ["job_exame.pdf"]
+    _arquivo_intacto(tela)
+    assert "edicao_paginas" not in tela.banco.documento.result_payload
 
 
 def test_ordem_errada_documento_inexistente_e_arquivo_sumido(tela):
@@ -385,45 +388,3 @@ def test_ordem_errada_documento_inexistente_e_arquivo_sumido(tela):
     assert tela.cliente.put("/v1/documents/x/paginas", json={"ordem": [1]}).status_code == 404
     (tela.pasta / "job_exame.pdf").unlink()
     assert tela.cliente.put(URL, json={"ordem": [2, 1, 3, 4]}).status_code == 404
-
-
-def test_mudar_so_a_ordem_nao_guarda_nada(tela):
-    for versao in (0, 1):
-        assert tela.cliente.put(URL, json={"ordem": [2, 1, 3, 4], "versao": versao}).status_code == 200
-    assert [str(a) for a in tela.pasta.iterdir()] == [tela.banco.documento.file_path]
-    assert [e["arquivo_excluidas"] for e in tela.banco.log] == [None, None]
-
-
-def test_edicoes_seguidas_se_desfazem_ate_o_pdf_de_antes(tela):
-    antes = paginas_excluidas.impressoes(_pdf(4))
-    for versao, ordem in enumerate([[3, 1, 4], [2, 3, 1], [3, 1]]):
-        assert tela.cliente.put(URL, json={"ordem": ordem, "versao": versao}).status_code == 200
-    # O documento e um PDF pequeno para cada edição que excluiu página.
-    assert len(list(tela.pasta.iterdir())) == 3
-    conteudo = (tela.pasta / tela.banco.documento.file_path).read_bytes()
-    for edicao in reversed(tela.banco.log):
-        guardadas = edicao["arquivo_excluidas"] and (tela.pasta / edicao["arquivo_excluidas"]).read_bytes()
-        conteudo = paginas_excluidas.remontar(conteudo, edicao["ordem"], guardadas, edicao["excluidas"])
-    assert _paginas_do_pdf(conteudo) == [1, 2, 3, 4] and paginas_excluidas.impressoes(conteudo) == antes
-
-
-def test_remontagem_recusa_arquivo_de_outra_edicao():
-    e = _editar([1, 3, 2])
-    with pytest.raises(ValueError):
-        paginas_excluidas.remontar(e.conteudo, [1, 3, 2], _pdf(1), e.excluidas)
-    with pytest.raises(ValueError):
-        paginas_excluidas.remontar(_pdf(4), [1, 3, 2], e.conteudo_excluidas, e.excluidas)
-
-
-def test_pagina_que_nao_ficou_igual_impede_a_edicao(tela, monkeypatch):
-    regravar = ep.reordenacao_paginas.reordenar_pdf
-    monkeypatch.setattr(ep.reordenacao_paginas, "reordenar_pdf",
-                        lambda c, ordem, parcial=False: regravar(c, list(reversed(ordem)), parcial))
-    assert tela.cliente.put(URL, json={"ordem": [1, 2, 3], "versao": 0}).status_code == 409
-    assert [a.name for a in tela.pasta.iterdir()] == ["job_exame.pdf"] and tela.banco.log == []
-
-
-def test_arquivo_usado_por_outro_documento_nao_e_apagado(tela):
-    tela.banco.compartilhado = True
-    assert tela.cliente.put(URL, json={"ordem": [2, 1, 3, 4]}).status_code == 200
-    assert (tela.pasta / "job_exame.pdf").exists() and len(list(tela.pasta.iterdir())) == 2

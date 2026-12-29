@@ -2913,23 +2913,11 @@ class PostgresUserDatabase:
         finally:
             session.close()
 
-    def arquivo_em_outro_documento(self, file_path: str, document_id: str) -> bool:
-        """Outro documento aponta para o mesmo arquivo: apagá-lo deixaria aquele sem PDF."""
-        session = self._get_session()
-        try:
-            return session.query(DocumentModel.id).filter(
-                DocumentModel.file_path.like("%" + os.path.basename(file_path).replace("_", r"\_")),
-                DocumentModel.id != document_id,
-            ).first() is not None
-        finally:
-            session.close()
-
     def gravar_edicao_paginas(
         self,
         document_id: str,
         *,
         lido_em: Optional[datetime],
-        file_path: str,
         ocr_markdown: str,
         result_payload: dict,
         validation_status: str,
@@ -2938,7 +2926,7 @@ class PostgresUserDatabase:
         edicao: dict,
     ) -> Optional[Document]:
         """
-        Grava o documento editado e a linha do log na mesma transação: ou muda tudo (arquivo, texto, posições, análise
+        Grava o documento editado e a linha do log na mesma transação: ou muda tudo (texto, posições, análise
         e log), ou nada. `lido_em` é o `updated_at` com que o documento foi lido; mudou desde então (outra edição, a
         decisão de um revisor), não grava e devolve None.
         """
@@ -2949,7 +2937,6 @@ class PostgresUserDatabase:
             if m is None or m.updated_at != (lido_em.replace(tzinfo=None) if lido_em else None):
                 session.rollback()
                 return None
-            m.file_path = file_path
             m.ocr_markdown = ocr_markdown
             m.result_payload = json.dumps(result_payload, ensure_ascii=False)
             m.result_payload_compact = json.dumps(self._compact_payload_for_storage(result_payload), ensure_ascii=False)

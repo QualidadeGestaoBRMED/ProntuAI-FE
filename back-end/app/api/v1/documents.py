@@ -840,13 +840,17 @@ def envios_do_colaborador(document_id: str, current_user: User = Depends(require
     }
 
 
-def _pdf_reordenado_na_leitura(document: Document, caminho: str) -> bytes | None:
+def _pdf_montado_na_leitura(document: Document, caminho: str) -> bytes | None:
     """
-    O PDF na ordem do OCR, quando o envio não conseguiu regravar o arquivo
-    (`v1_brmed._reordenar_arquivo_guardado`). None no caso comum: o arquivo em
-    disco já está na ordem certa.
+    O PDF como o revisor o editou (STC-1411), ou na ordem do OCR quando o envio
+    não conseguiu regravar o arquivo (`v1_brmed._reordenar_arquivo_guardado`).
+    None no caso comum: o arquivo em disco já é o que se mostra.
     """
     payload = document.result_payload if isinstance(document.result_payload, dict) else {}
+    if edicao_paginas.ordem_no_arquivo(payload):
+        # Sem o plano B abaixo: o arquivo guardado mostraria as páginas excluídas, com outra numeração.
+        with open(caminho, "rb") as arquivo:
+            return edicao_paginas.pdf_editado(payload, arquivo.read())
     reordenacao = payload.get("reordenacao_paginas")
     if not isinstance(reordenacao, dict) or not reordenacao.get("reordenar_na_leitura"):
         return None
@@ -930,7 +934,7 @@ async def view_document(document_id: str, current_user: User = Depends(require_d
 
         display_filename = unicodedata.normalize("NFC", document.filename or "documento")
         media_type, _ = mimetypes.guess_type(display_filename)
-        reordenado = await asyncio.to_thread(_pdf_reordenado_na_leitura, document, resolved_path)
+        reordenado = await asyncio.to_thread(_pdf_montado_na_leitura, document, resolved_path)
         if reordenado is not None:
             response = Response(reordenado, media_type="application/pdf")
         else:
@@ -983,6 +987,9 @@ async def update_document(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="As páginas deste documento foram editadas depois que você o abriu. Abra-o de novo antes de decidir.",
             )
+        # A ordem das páginas só muda pela rota de edição, que registra quem mudou.
+        if isinstance(payload.result_payload, dict):
+            payload.result_payload.pop("edicao_paginas", None)
 
         approval_reason = payload.approval_reason
         rejection_reason = payload.rejection_reason

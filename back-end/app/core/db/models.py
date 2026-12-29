@@ -492,9 +492,8 @@ class DocumentoLayoutModel(Base):
 class DocumentoEdicaoPaginasModel(Base):
     """Log da edição de páginas do PDF na Checagem (migration 039, STC-1411): uma linha por edição salva.
 
-    `ordem` é o número que cada página tinha antes da edição, na ordem nova; `excluidas`, [{pagina, tipo, sha256}] com o número
-    de antes. Nada do conteúdo da página fica aqui. `arquivo_excluidas` é o PDF só com as páginas
-    que saíram; nulo quando mudou só a ordem."""
+    `ordem` é o número que cada página tinha antes da edição, na ordem nova; `excluidas`, [{pagina, tipo}] com o número
+    de antes. Nada do conteúdo da página fica aqui."""
     __tablename__ = "documento_edicoes_paginas"
 
     document_id = Column(String, ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True)
@@ -507,7 +506,6 @@ class DocumentoEdicaoPaginasModel(Base):
     status_depois = Column(String, nullable=True)
     editado_por_id = Column(String, nullable=True)
     editado_por_email = Column(String, nullable=True)
-    arquivo_excluidas = Column(String, nullable=True)
     editado_em = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 

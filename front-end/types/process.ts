@@ -228,7 +228,7 @@ export type ReordenacaoPaginas = {
 }
 
 /** Quantas vezes o revisor editou as páginas do PDF e quantas excluiu (`result_payload.edicao_paginas`, STC-1411). */
-export type EdicaoPaginas = { versao: number; paginas_excluidas: number }
+export type EdicaoPaginas = { versao: number; paginas_excluidas: number; ordem: number[] }
 
 // Estrutura de resposta do backend (da API existente)
 export interface DocumentProcessingResult {
