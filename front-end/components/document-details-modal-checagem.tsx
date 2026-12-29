@@ -3,7 +3,7 @@
 import { ReactNode, useEffect, useRef, useState } from "react"
 import { format } from "date-fns"
 import { ptBR } from "date-fns/locale"
-import { AlertTriangleIcon, CheckIcon, UserXIcon, ChevronLeftIcon, ChevronRightIcon, XIcon, Download, Loader2, MessageSquareIcon } from "lucide-react"
+import { CheckIcon, UserXIcon, ChevronLeftIcon, ChevronRightIcon, XIcon, Download, Loader2, MessageSquareIcon } from "lucide-react"
 import {
   Dialog,
   DialogContent,
@@ -26,13 +26,13 @@ import { ComparacaoDetalhada, useNormalidade } from "@/components/comparacao-det
 import { ControleNavegacao, Destaque, VisualizadorPdf } from "@/components/visualizador-pdf"
 import { carregarTextoDocumento, useDivergenciasPagina, useLocalizacoes } from "@/hooks/use-localizacoes"
 import {
-  AvisoDivergencia,
   divergenciasAusentes,
   divergenciasDoCampo,
   nomesLidos,
   paginasDeOutraPessoa,
   rotuloPaginas,
   SeloOutraPessoa,
+  SelosDivergencia,
 } from "@/components/divergencias-pagina"
 import { Checkbox } from "@/components/ui/checkbox"
 import { cn } from "@/lib/utils"
@@ -69,10 +69,10 @@ function ItemChecklist({
    * páginas) e não pode morar dentro de outro botão.
    */
   extra?: ReactNode
-  /** Página de outra pessoa ainda não conferida: âmbar (nome) ou vermelho (CPF). */
-  tom?: "ambar" | "vermelho"
+  /** Página de outra pessoa (CPF ou só o nome) ainda não conferida: vermelho. */
+  tom?: "vermelho"
 }) {
-  const corDoTom = tom === "vermelho" ? "border-red-300 bg-red-50/70" : tom === "ambar" ? "border-amber-300 bg-amber-50/70" : ""
+  const corDoTom = tom === "vermelho" ? "border-red-300 bg-red-50/70" : ""
   // Como a lista de exames: ao passar de campo em campo pelo botão do PDF, a
   // checklist rola até o campo em foco; o clique no próprio campo não rola.
   const botao = useRef<HTMLButtonElement>(null)
@@ -140,12 +140,10 @@ function ItemChecklist({
 
 function ConteudoCampo({
   item,
-  aviso,
   selo,
   detalhe,
 }: {
   item: FieldCheck
-  aviso?: ReactNode
   /** false: sem selo aqui (o item o mostra fora do botão, em `extra`). */
   selo?: ReactNode | false
   /** Segunda linha, embaixo do rótulo (o nome lido da outra pessoa). */
@@ -159,7 +157,6 @@ function ConteudoCampo({
       <span className="flex min-w-0 flex-col">
         <span className={cn("flex items-center gap-1.5 text-sm", avisoAso && "font-medium text-amber-800")}>
           {item.label}
-          {aviso}
         </span>
         {detalhe}
       </span>
@@ -187,27 +184,29 @@ function ConteudoCampo({
  * qualquer exame da tabela (STC-947) — título que o catálogo não conhece, ou
  * documento sem tabela. Quem está no laudo de um exame aparece na própria linha
  * do exame, como "Laudo de outra pessoa". Sem CPF (só o nome é diferente), o
- * aviso é o mais fraco "Nome diferente no documento": pode ser nome mal lido.
+ * selo é "Outro nome": pode ser nome mal lido. O visual é o mesmo selo vermelho
+ * dos alertas de CPF/nome da Checklist (29/12/2026); as páginas aqui não levam
+ * ao PDF, porque não há caixa do trecho (documento sem layout).
  */
 function ConteudoOutraPessoa({ pessoa, comTabela }: { pessoa: OutraPessoa; comTabela: boolean }) {
   // Com a tabela de exames, o laudo de exame já tem aviso na linha do exame:
   // aqui ficam só as páginas fora dele. Sem tabela (consulta ao BRNET falhou),
   // vale tudo: os exames do laudo e as páginas.
   const paginas = comTabela && pessoa.exames?.length ? paginasForaDeExame(pessoa) : todasAsPaginas(pessoa)
+  const rotulo = pessoa.cpf ? "Dados de outra pessoa" : "Outro nome"
   return (
     <>
       <span className="flex min-w-0 flex-col">
-        <span className="text-sm">{pessoa.cpf ? "Dados de outra pessoa" : "Nome diferente no documento"}</span>
-        <span className="text-xs text-yellow-600">
+        <span className="text-sm">Outra pessoa no documento</span>
+        <span className="text-xs font-medium text-red-700">
           {pessoa.nome}
           {pessoa.cpf ? ` · CPF ${pessoa.cpf}` : ""}
           {!comTabela && pessoa.exames?.length ? ` · laudo de ${pessoa.exames.join(", ")}` : ""}
-          {paginas.length ? ` · ${paginas.length === 1 ? "página" : "páginas"} ${paginas.join(", ")}` : ""}
         </span>
       </span>
-      <Badge variant="secondary" className="shrink-0 gap-1 bg-yellow-100 text-yellow-700">
-        <AlertTriangleIcon className="size-3" />
-        Conferir
+      <Badge variant="secondary" className="shrink-0 bg-red-100 text-red-800">
+        {rotulo}
+        {paginas.length ? ` · ${rotuloPaginas(paginas)}` : ""}
       </Badge>
     </>
   )
@@ -403,9 +402,13 @@ export function DocumentDetailsModalChecagem({
     if (!documentUrl && !documentLoading) onViewDocument?.()
   }
   // Outra pessoa tem um alerta só, no "Nome do paciente" (21/12/2026): o CPF da outra pessoa entra nele também.
-  // O ícone dos campos fica para o laudo sem nome (ausente).
+  // O laudo sem nome (ausente) vai no campo dele (CPF ou nome). Desde 29/12/2026 os dois têm o mesmo visual: selo
+  // vermelho com as páginas no lugar do "Encontrado", e o campo com a borda vermelha.
   const itemDoCampo = (item: FieldCheck) => {
     const daPessoa = item.field === "nome_paciente" ? outraPessoa : []
+    const ausentes = divergenciasDoCampo(divergenciasAusentes(divergencias), item.field)
+    const temSelo = daPessoa.length > 0 || ausentes.length > 0
+    const alerta = (daPessoa.length > 0 && !conferido) || ausentes.length > 0
     return (
       <ItemChecklist
         key={item.field}
@@ -413,41 +416,21 @@ export function DocumentDetailsModalChecagem({
         selecionado={ehOAlvo({ tipo: "campo", nome: item.field })}
         onLocalizar={() => irPara({ tipo: "campo", nome: item.field })}
         extra={
-          daPessoa.length ? (
-            <SeloOutraPessoa divergencias={daPessoa} conferido={conferido} onPagina={irParaDivergencia} />
+          temSelo ? (
+            <span className="flex shrink-0 flex-col items-end gap-1 py-1.5">
+              <SeloOutraPessoa divergencias={daPessoa} conferido={conferido} onPagina={irParaDivergencia} />
+              <SelosDivergencia grupos={ausentes} onPagina={irParaDivergencia} />
+            </span>
           ) : undefined
         }
-        tom={
-          daPessoa.length && !conferido
-            ? daPessoa.some((d) => d.campo === "cpf")
-              ? "vermelho"
-              : "ambar"
-            : undefined
-        }
+        tom={alerta ? "vermelho" : undefined}
       >
         <ConteudoCampo
           item={item}
-          aviso={
-            <AvisoDivergencia
-              grupos={divergenciasDoCampo(divergenciasAusentes(divergencias), item.field)}
-              onPagina={irParaDivergencia}
-            />
-          }
-          selo={daPessoa.length ? false : undefined}
+          selo={temSelo ? false : undefined}
           detalhe={
-            daPessoa.length ? (
-              <>
-                {!conferido && (
-                  <span
-                    className={cn(
-                      "text-xs font-medium",
-                      daPessoa.some((d) => d.campo === "cpf") ? "text-red-700" : "text-amber-700",
-                    )}
-                  >
-                    Clique no número destacado para ir à página.
-                  </span>
-                )}
-              </>
+            alerta ? (
+              <span className="text-xs font-medium text-red-700">Clique no número destacado para ir à página.</span>
             ) : undefined
           }
         />
@@ -810,6 +793,7 @@ export function DocumentDetailsModalChecagem({
                           localizavel={Boolean(localizacoes.porCampo[pessoa.chave]?.length)}
                           selecionado={ehOAlvo({ tipo: "campo", nome: pessoa.chave })}
                           onLocalizar={() => irPara({ tipo: "campo", nome: pessoa.chave })}
+                          tom="vermelho"
                         >
                           <ConteudoOutraPessoa pessoa={pessoa} comTabela={comTabela} />
                         </ItemChecklist>
@@ -1017,6 +1001,7 @@ export function DocumentDetailsModalChecagem({
                             localizavel={Boolean(localizacoes.porCampo[pessoa.chave]?.length)}
                             selecionado={ehOAlvo({ tipo: "campo", nome: pessoa.chave })}
                             onLocalizar={() => irPara({ tipo: "campo", nome: pessoa.chave })}
+                            tom="vermelho"
                           >
                             <ConteudoOutraPessoa pessoa={pessoa} comTabela={comTabela} />
                           </ItemChecklist>
@@ -1245,13 +1230,10 @@ function CartaoConferencia({
     <section
       ref={cartao}
       aria-label="Conferência antes de aprovar"
-      className={cn(
-        "mt-3 shrink-0 rounded-lg border p-4",
-        cpf ? "border-red-300 bg-red-50 text-red-950" : "border-amber-300 bg-amber-50 text-amber-950",
-      )}
+      className="mt-3 shrink-0 rounded-lg border border-red-300 bg-red-50 p-4 text-red-950"
     >
       <p className="flex items-center gap-2 text-sm font-semibold">
-        <UserXIcon className={cn("size-4 shrink-0", cpf ? "text-red-700" : "text-amber-700")} aria-hidden />
+        <UserXIcon className="size-4 shrink-0 text-red-700" aria-hidden />
         Antes de aprovar: {varias ? `as ${rotulo} têm` : `a ${rotulo} tem`} {cpf ? "dados" : "o nome"} de outra pessoa
       </p>
       <dl className="mt-3 grid grid-cols-[max-content_minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 text-sm">
@@ -1262,7 +1244,7 @@ function CartaoConferencia({
             <dt className="opacity-80">
               Lido na pág. {d.pagina}
             </dt>
-            <dd className={cn("font-semibold", cpf ? "text-red-800" : "text-amber-800")}>
+            <dd className="font-semibold text-red-800">
               {d.nome || (d.campo === "cpf" ? "CPF de outra pessoa" : "nome diferente do paciente")}
             </dd>
             <dd>

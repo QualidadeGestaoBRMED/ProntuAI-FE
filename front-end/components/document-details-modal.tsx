@@ -21,7 +21,8 @@ import { useRouter } from "next/navigation"
 import { CLASSE_TAG_REENVIO, rotuloReenvio } from "@/lib/reenvio"
 import { TagReenvio } from "@/components/tag-reenvio"
 import { EnviosDoColaborador } from "@/components/envios-do-colaborador"
-import { AvisoDivergencia, divergenciasDoCampo } from "@/components/divergencias-pagina"
+import { divergenciasDoCampo, SelosDivergencia } from "@/components/divergencias-pagina"
+import { cn } from "@/lib/utils"
 import { useDivergenciasPagina } from "@/hooks/use-localizacoes"
 import { usePermissions } from "@/hooks/usePermissions"
 
@@ -322,20 +323,33 @@ export function DocumentDetailsModal({
                 <div>
                   <h4 className="font-semibold mb-3">Checklist de Campos</h4>
                   <div className="grid grid-cols-2 gap-2">
-                    {result.result.analysis_details.field_checks.map((item) => (
-                      <div key={item.field} className="flex items-center justify-between rounded border px-3 py-2">
-                        <span className="flex items-center gap-1.5 text-sm">
-                          {item.label}
-                          <AvisoDivergencia grupos={divergenciasDoCampo(divergencias, item.field)} />
-                        </span>
-                        <Badge
-                          variant="secondary"
-                          className={item.found ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-600"}
+                    {result.result.analysis_details.field_checks.map((item) => {
+                      // CPF/nome de outra pessoa ou laudo sem nome: o mesmo selo vermelho da Checagem.
+                      const grupos = divergenciasDoCampo(divergencias, item.field)
+                      return (
+                        <div
+                          key={item.field}
+                          className={cn(
+                            "flex items-center justify-between gap-2 rounded border px-3 py-2",
+                            grupos.length > 0 && "border-red-300 bg-red-50/70",
+                          )}
                         >
-                          {item.found ? "Encontrado" : "Não encontrado"}
-                        </Badge>
-                      </div>
-                    ))}
+                          <span className="text-sm">{item.label}</span>
+                          {grupos.length ? (
+                            <span className="flex shrink-0 flex-col items-end gap-1">
+                              <SelosDivergencia grupos={grupos} />
+                            </span>
+                          ) : (
+                            <Badge
+                              variant="secondary"
+                              className={item.found ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-600"}
+                            >
+                              {item.found ? "Encontrado" : "Não encontrado"}
+                            </Badge>
+                          )}
+                        </div>
+                      )
+                    })}
                   </div>
 
                   <details className="mt-3">
