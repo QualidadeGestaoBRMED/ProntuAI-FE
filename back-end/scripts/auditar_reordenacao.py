@@ -67,7 +67,8 @@ ORDER BY d.created_at
 FILTRO_REORDENADOS = "AND jsonb_typeof(CAST(d.result_payload AS jsonb) -> 'reordenacao_paginas') = 'object'"
 SQL_LOTE = """
 SELECT d.id, d.created_at, COALESCE(c.name, ''), COALESCE(d.patient_name, ''), d.ocr_markdown,
-       CAST(CAST(d.result_payload AS jsonb) -> 'reordenacao_paginas' AS text)
+       CAST(CAST(d.result_payload AS jsonb) -> 'reordenacao_paginas' AS text),
+       CAST(d.result_payload AS jsonb) -> 'edicao_paginas' IS NOT NULL
 FROM documents d LEFT JOIN clinics c ON c.id = d.clinic_id
 WHERE d.id = ANY(:ids)
 ORDER BY d.created_at
@@ -242,7 +243,11 @@ def main() -> int:
         casos.writerow(["document_id", "criado_em", "clinica", "sinal", "pagina_chegada", "pagina_nova", "tipo",
                         "tipo_antes", "tipo_depois", "titulo", "onde_corrigir"])
         for inicio in range(0, len(ids), LOTE):
-            for id_, criado, clinica, nome, markdown, reord_json in _ler(SQL_LOTE, {"ids": ids[inicio:inicio + LOTE]}):
+            for id_, criado, clinica, nome, markdown, reord_json, editado in _ler(SQL_LOTE, {"ids": ids[inicio:inicio + LOTE]}):
+                # Páginas editadas pelo revisor (STC-1411): a ordem é dele, e a de chegada não se refaz com exclusão.
+                if editado:
+                    cont["editados_pelo_revisor"] += 1
+                    continue
                 reordenacao = json.loads(reord_json) if reord_json and reord_json != "null" else None
                 auditoria = auditar_documento(markdown or "", reordenacao, nome, clinica, vocabulario)
                 if auditoria is None:
@@ -292,7 +297,8 @@ def main() -> int:
         f"{'todos os documentos com OCR (--simular)' if args.simular else 'documentos reordenados pela produção'}",
         f"classificador do código: VERSAO {rp.VERSAO}",
         "",
-        f"documentos           {total:6d}   ({cont['paginas']} páginas; {cont['sem_paginas_marcadas']} sem marcação de página, fora)",
+        f"documentos           {total:6d}   ({cont['paginas']} páginas; {cont['sem_paginas_marcadas']} sem marcação de página e "
+        f"{cont['editados_pelo_revisor']} com páginas editadas pelo revisor, fora)",
         f"ordem alterada       {cont['alterada']:6d}   {_pct(cont['alterada'], total)}   (pela regra deste código)",
         f"com algum sinal      {cont['com_sinal']:6d}   {_pct(cont['com_sinal'], total)}",
     ]
