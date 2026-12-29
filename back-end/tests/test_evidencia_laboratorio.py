@@ -189,7 +189,7 @@ def test_workflow_exame_so_listado(monkeypatch, pedidos, tabela_final, faltantes
     markdown = LISTA_ASO
     comparados = ["URÉIA", "CLÍNICO OCUPACIONAL"]
 
-    async def ocr_falso(arquivo, progress_hook=None):
+    async def ocr_falso(arquivo, progress_hook=None, reordenar_paginas=False):
         return {"cpf": "52998224725", "exames": comparados, "markdown_content": markdown, "patient_name": None}
 
     async def brmed_falso(cpf=None, passaporte=None, cnpj=None):

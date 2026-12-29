@@ -40,7 +40,7 @@ from __future__ import annotations
 import re
 from typing import Iterable, Optional
 
-from app.services import identidade_laudo, layout_ocr, tipo_pagina
+from app.services import identidade_laudo, layout_ocr, reordenacao_paginas
 
 DIFERENTE = "diferente"
 AUSENTE = "ausente"
@@ -216,13 +216,30 @@ def _apontar(campo: Optional[tuple], titulo: tuple[int, dict]) -> tuple[int, dic
     return linha.pagina, layout_ocr.caixa_json(caixa)
 
 
-def _folhas_de_continuacao(por_pagina: dict[int, list[layout_ocr.LinhaPosicionada]]) -> set[int]:
-    """Páginas do mesmo tipo da anterior: a segunda folha da ficha, a do laboratório."""
-    tipos = {}
-    for pagina in range(1, max(por_pagina, default=0) + 1):
-        texto = "\n".join(linha.texto for linha in por_pagina.get(pagina, []))
-        tipos[pagina] = tipo_pagina.tipo_da_pagina(texto, len(texto.split()))
-    return {p for p, tipo in tipos.items() if tipo == tipos.get(p - 1) and tipo not in ("outro", "em_branco")}
+def _folhas_de_continuacao(
+    por_pagina: dict[int, list[layout_ocr.LinhaPosicionada]], reordenacao: Optional[dict]
+) -> set[int]:
+    """
+    Páginas que são do mesmo tipo da anterior e chegaram do lado dela no PDF da
+    clínica: a segunda folha da ficha, a do laboratório. Página do mesmo tipo que
+    a reordenação aproximou não conta, pode ser outro laudo.
+    """
+    ultima = max(por_pagina, default=0)
+    ordem = (reordenacao or {}).get("ordem") or []
+    tipos_originais = (reordenacao or {}).get("tipos") or []
+    if len(ordem) == len(tipos_originais) and len(ordem) >= ultima:
+        tipos = [tipos_originais[original - 1] for original in ordem]
+    else:
+        ordem = list(range(1, ultima + 1))
+        tipos = []
+        for pagina in ordem:
+            texto = "\n".join(linha.texto for linha in por_pagina.get(pagina, []))
+            tipos.append(reordenacao_paginas.tipo_da_pagina(texto, len(texto.split())))
+    return {
+        i + 1
+        for i in range(1, len(ordem))
+        if tipos[i] == tipos[i - 1] and tipos[i] not in ("outro", "em_branco") and abs(ordem[i] - ordem[i - 1]) == 1
+    }
 
 
 def _tem_cabecalho_proprio(linhas: list[layout_ocr.LinhaPosicionada]) -> bool:
@@ -262,6 +279,7 @@ def _ausentes(
     nome_paciente: Optional[str],
     cpf_paciente: str,
     de_outras_pessoas: set[int] = frozenset(),
+    reordenacao: Optional[dict] = None,
 ) -> list[dict]:
     """
     O laudo sem o nome do paciente, ou sem o nome e sem o CPF. O aviso aponta o
@@ -277,7 +295,7 @@ def _ausentes(
     alheias = {id(linhas[i]) for i in de_outras_pessoas}
     ultima = max(por_pagina)
     inicios = sorted(inicios_laudo)
-    continuacoes = _folhas_de_continuacao(por_pagina)
+    continuacoes = _folhas_de_continuacao(por_pagina, reordenacao)
     achados = []
     for n, inicio in enumerate(inicios):
         fim = inicios[n + 1] - 1 if n + 1 < len(inicios) else ultima
@@ -305,6 +323,7 @@ def divergencias(
     nome_paciente: Optional[str],
     cpf_paciente: Optional[str],
     outras_pessoas: Optional[Iterable[dict]] = None,
+    reordenacao: Optional[dict] = None,
 ) -> list[dict]:
     """
     Cada página em que o CPF ou o nome não bate: {campo, tipo, pagina, caixas, nome}.
@@ -315,13 +334,14 @@ def divergencias(
     com a caixa (já em fração da página, `layout_ocr.caixa_json`) da linha que
     o identifica (o título), fora das páginas de lista
     (`paginas_lista`: ASO, voucher). `outras_pessoas` é o
-    `analysis_details.outra_pessoa` gravado. Uma entrada por campo, tipo e
+    `analysis_details.outra_pessoa` gravado e `reordenacao`, o
+    `reordenacao_paginas` (sem ele, os tipos saem do texto). Uma entrada por campo, tipo e
     página, em ordem de campo (CPF, nome), tipo (diferente, ausente) e página.
     A página do aviso de ausente é a do campo que ele aponta (ver `_ausentes`).
     """
     cpf = _digitos(cpf_paciente)
     achados = _diferentes(linhas, outras_pessoas or []) + _ausentes(
-        linhas, inicios_laudo, paginas_lista, nome_paciente, cpf, _linhas_de_outras_pessoas(linhas, outras_pessoas)
+        linhas, inicios_laudo, paginas_lista, nome_paciente, cpf, _linhas_de_outras_pessoas(linhas, outras_pessoas), reordenacao
     )
     vistos: dict[tuple[str, str, int], dict] = {}
     for achado in achados:
