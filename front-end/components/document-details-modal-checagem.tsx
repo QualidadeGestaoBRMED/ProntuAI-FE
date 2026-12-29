@@ -3,7 +3,7 @@
 import { ReactNode, useEffect, useRef, useState } from "react"
 import { format } from "date-fns"
 import { ptBR } from "date-fns/locale"
-import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, XIcon, Download, Loader2, MessageSquareIcon } from "lucide-react"
+import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, XIcon, Download, Loader2, MessageSquareIcon, PencilIcon } from "lucide-react"
 import {
   Dialog,
   DialogContent,
@@ -19,12 +19,14 @@ import { BotaoCopiarLink } from "@/components/botao-copiar-link"
 import { Separator } from "@/components/ui/separator"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { FieldCheck, OutraPessoa, ProcessResult, TabelaComparacaoItem } from "@/types/process"
+import type { DocumentApi } from "@/types/document"
 import type { DivergenciaPagina } from "@/types/localizacao"
 import { ParametroLido } from "@/types/normalidade"
 import { motivoDataAntiga, motivoDataDivergente, ordenarComparativo, soNaListaComoNaoEncontrado } from "@/components/exames-comparativo-table"
 import { ComparacaoDetalhada, useNormalidade } from "@/components/comparacao-detalhada"
 import { ControleNavegacao, Destaque, VisualizadorPdf } from "@/components/visualizador-pdf"
 import { AvisoOrdemNaoAplicada, OrdemDasPaginas } from "@/components/ordem-das-paginas"
+import { EditorPaginas } from "@/components/editor-paginas"
 import { carregarTextoDocumento, useDivergenciasPagina, useLocalizacoes } from "@/hooks/use-localizacoes"
 import {
   divergenciasAusentes,
@@ -266,6 +268,8 @@ interface DocumentDetailsModalChecagemProps {
    * aparecem e abrem o diálogo de feedback, que não deixa prosseguir.
    */
   verDecisao?: boolean
+  /** As páginas do PDF foram editadas (STC-1411): a página troca o documento aberto pelo que voltou. */
+  onPaginasEditadas?: (documento: DocumentApi) => void
 }
 
 export function DocumentDetailsModalChecagem({
@@ -282,17 +286,21 @@ export function DocumentDetailsModalChecagem({
   onAvaliarIA,
   somenteLeitura = false,
   verDecisao = false,
+  onPaginasEditadas,
 }: DocumentDetailsModalChecagemProps) {
   // Atalho "clicar no exame e ir até ele no PDF". Os hooks vêm antes do
   // `return null` abaixo: a ordem deles não pode depender de haver documento.
-  const localizacoes = useLocalizacoes(open ? result?.id : null)
+  // Sobe a cada edição das páginas (STC-1411): os números de página e a leitura mudaram.
+  const versaoPaginas = result?.result.edicao_paginas?.versao ?? 0
+  const localizacoes = useLocalizacoes(open ? result?.id : null, versaoPaginas)
   // Em que página o CPF ou o nome não bate (11/12/2026): embaixo do campo, na Checklist.
-  const divergencias = useDivergenciasPagina(open ? result?.id : null)
+  const divergencias = useDivergenciasPagina(open ? result?.id : null, versaoPaginas)
   // Página de CPF ou nome de outra pessoa: só aviso, no "Nome do paciente". O "Aprovar" não pede conferência.
   const outraPessoa = paginasDeOutraPessoa(divergencias)
   // Sobe a cada correção do revisor: a coluna Normalidade relê o documento com o valor corrigido.
   const [versaoNormalidade, setVersaoNormalidade] = useState(0)
-  const normalidade = useNormalidade(open ? result?.id : null, versaoNormalidade)
+  // As edições entram com peso para as duas contagens nunca darem a mesma soma.
+  const normalidade = useNormalidade(open ? result?.id : null, versaoNormalidade + versaoPaginas * 10000)
   // O revisor corrige o valor que o OCR leu errado (10/12/2026). Vale na Checagem, na tela do médico e na conduta.
   const corrigirValor = async (
     parametro: ParametroLido,
@@ -321,7 +329,9 @@ export function DocumentDetailsModalChecagem({
   >(null)
   useEffect(() => {
     setDestaque(null)
-  }, [result?.id])
+  }, [result?.id, versaoPaginas])
+  const [editandoPaginas, setEditandoPaginas] = useState(false)
+  useEffect(() => setEditandoPaginas(false), [result?.id, open])
   // Aba "Ordem das páginas" (STC-1347), só na staging (`lib/ordem-das-paginas.ts`): aparece quando o envio reordenou o PDF. Ir a um
   // exame, campo ou página volta para o documento.
   const [vistaDocumento, setVistaDocumento] = useState<"documento" | "ordem">("documento")
@@ -841,16 +851,29 @@ export function DocumentDetailsModalChecagem({
                     <h4 className="font-semibold">Documento</h4>
                   )}
                   {documentUrl && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        onAbrirPdfExterno?.()
-                        window.open(documentUrl, "_blank", "noopener,noreferrer")
-                      }}
-                    >
-                      Abrir em nova aba
-                    </Button>
+                    <div className="flex items-center gap-1">
+                      {isPending && !somenteLeitura && onPaginasEditadas && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setEditandoPaginas(true)}
+                          title="Mudar a ordem ou excluir páginas"
+                        >
+                          <PencilIcon className="size-4 mr-1.5" />
+                          Editar páginas
+                        </Button>
+                      )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          onAbrirPdfExterno?.()
+                          window.open(documentUrl, "_blank", "noopener,noreferrer")
+                        }}
+                      >
+                        Abrir em nova aba
+                      </Button>
+                    </div>
                   )}
                 </div>
                 <AvisoOrdemNaoAplicada reordenacao={result.result.reordenacao_paginas} />
@@ -1124,7 +1147,17 @@ export function DocumentDetailsModalChecagem({
             </div>
           </div>
         </DialogContent>
-      {open && entreDocumentos && (
+      {onPaginasEditadas && (
+        <EditorPaginas
+          aberto={open && editandoPaginas}
+          onFechar={() => setEditandoPaginas(false)}
+          documentoId={result.id}
+          arquivo={documentBlob ?? null}
+          nomeArquivo={result.filename}
+          onSalvo={onPaginasEditadas}
+        />
+      )}
+      {open && entreDocumentos && !editandoPaginas && (
         <DialogPortal>
           {/* Fora do conteúdo do diálogo, no escuro dos lados. O `pointer-events-auto` é
               necessário porque o Radix desliga o clique no <body> enquanto o modal está aberto. */}

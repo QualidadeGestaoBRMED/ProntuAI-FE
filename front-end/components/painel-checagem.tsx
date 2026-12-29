@@ -23,12 +23,19 @@ import { useReviewTimer } from "@/hooks/use-review-timer"
 import { usePermissions } from "@/hooks/usePermissions"
 import { useClinicOptions } from "@/hooks/use-clinic-options"
 import { documentToProcessResult } from "@/lib/document-mapper"
+import type { DocumentApi } from "@/types/document"
 import { API_ENDPOINTS } from "@/lib/config"
 import { Loader2 } from "lucide-react"
 import { authFetch } from "@/lib/auth-fetch"
 
 // Contagem dos cards com separador de milhar (15/12/2026): 1000 → 1.000, 20000 → 20.000.
 const formatarContagem = (n: number | null | undefined) => (n ?? 0).toLocaleString("pt-BR")
+
+/** As páginas foram editadas por outra pessoa com este documento aberto (STC-1411): a decisão não é gravada. */
+async function motivoDaRecusa(resposta: Response): Promise<string> {
+  const corpo = await resposta.json().catch(() => null)
+  return typeof corpo?.detail === "string" ? corpo.detail : "O documento mudou. Abra-o de novo antes de decidir."
+}
 
 /** Cards, lista, modal de detalhes e decisão da Checagem. */
 export function PainelChecagem({ atualizarACadaMs = 0 }: { atualizarACadaMs?: number }) {
@@ -153,7 +160,7 @@ export function PainelChecagem({ atualizarACadaMs = 0 }: { atualizarACadaMs?: nu
     if (documentPreviewLoading) return
     setDocumentPreviewLoading(true)
     try {
-      const response = await authFetch(API_ENDPOINTS.DOCUMENT_VIEW(result.id))
+      const response = await authFetch(API_ENDPOINTS.DOCUMENT_VIEW(result.id, result.result.edicao_paginas?.versao))
       if (!response.ok) {
         const arquivado = await lerDocumentoArquivado(response)
         if (arquivado) {
@@ -177,6 +184,19 @@ export function PainelChecagem({ atualizarACadaMs = 0 }: { atualizarACadaMs?: nu
     } finally {
       setDocumentPreviewLoading(false)
     }
+  }
+
+  /** As páginas do PDF foram editadas (STC-1411): o documento aberto e a lista passam a ser o que voltou. */
+  const aoEditarPaginas = (documento: DocumentApi) => {
+    const editado = documentToProcessResult({ ...documento, clinic_name: documento.clinic_name ?? selectedResult?.clinicName })
+    setSelectedResult(editado)
+    setDocumentPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev)
+      return null
+    })
+    setDocumentPreviewBlob(null)
+    void handleViewDocument(editado)
+    void refresh(true)
   }
 
   /**
@@ -289,9 +309,9 @@ export function PainelChecagem({ atualizarACadaMs = 0 }: { atualizarACadaMs?: nu
     observacaoEncaminhamento = "",
   ) => {
     const reviewTiming = reviewTimer.encerrar(id)
-    // Aberto pelo link fora da página carregada, o documento não está na lista: vale o que está no modal. Sem isto
-    // a decisão ia só com quem revisou e quando, e o back-end substituía o payload inteiro (11/12/2026).
-    const result = dbResults.find((r) => r.id === id) ?? (selectedResult?.id === id ? selectedResult : undefined)
+    // Vale o que está no modal: aberto pelo link fora da página carregada, o documento não está na lista (sem isto a
+    // decisão ia só com quem revisou e quando, 11/12/2026), e depois de editar as páginas a lista demora a atualizar.
+    const result = selectedResult?.id === id ? selectedResult : dbResults.find((r) => r.id === id)
     const approvalReasonValue = approvalReason?.trim() || ""
     const approvalReasonNormalized = approvalReasonValue.length ? approvalReasonValue : undefined
 
@@ -320,6 +340,10 @@ export function PainelChecagem({ atualizarACadaMs = 0 }: { atualizarACadaMs?: nu
           },
         }),
       })
+      if (response.status === 409) {
+        void refresh(true)
+        throw new Error(await motivoDaRecusa(response))
+      }
       const text = await response.text().catch(() => "")
       console.info("[CHECAGEM] Resposta aprovação", { status: response.status, ok: response.ok, body: text })
       await refresh(true)
@@ -362,9 +386,9 @@ export function PainelChecagem({ atualizarACadaMs = 0 }: { atualizarACadaMs?: nu
    */
   const handleRejeitar = async (id: string, rejeicao?: DecisaoConfirmada["rejeicao"]) => {
     const reviewTiming = reviewTimer.encerrar(id)
-    // Aberto pelo link fora da página carregada, o documento não está na lista: vale o que está no modal. Sem isto
-    // a decisão ia só com quem revisou e quando, e o back-end substituía o payload inteiro (11/12/2026).
-    const result = dbResults.find((r) => r.id === id) ?? (selectedResult?.id === id ? selectedResult : undefined)
+    // Vale o que está no modal: aberto pelo link fora da página carregada, o documento não está na lista (sem isto a
+    // decisão ia só com quem revisou e quando, 11/12/2026), e depois de editar as páginas a lista demora a atualizar.
+    const result = selectedResult?.id === id ? selectedResult : dbResults.find((r) => r.id === id)
     const motivo = rejeicao?.motivo.trim() || undefined
     updateProcessResultStatus(id, "rejected", session?.user?.email || "revisor@grupobrmed.com.br", motivo)
 
@@ -387,6 +411,10 @@ export function PainelChecagem({ atualizarACadaMs = 0 }: { atualizarACadaMs?: nu
           },
         }),
       })
+      if (response.status === 409) {
+        void refresh(true)
+        throw new Error(await motivoDaRecusa(response))
+      }
       const text = await response.text().catch(() => "")
       console.info("[CHECAGEM] Resposta rejeição", { status: response.status, ok: response.ok, body: text })
       await refresh(true)
@@ -606,6 +634,7 @@ export function PainelChecagem({ atualizarACadaMs = 0 }: { atualizarACadaMs?: nu
         onSolicitarDecisao={solicitarDecisao}
         somenteLeitura={isReadOnly}
         verDecisao={auditor}
+        onPaginasEditadas={canValidateExams ? aoEditarPaginas : undefined}
         documentUrl={documentPreviewUrl}
         documentBlob={documentPreviewBlob}
         documentLoading={documentPreviewLoading}

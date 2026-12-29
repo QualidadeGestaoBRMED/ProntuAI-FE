@@ -29,8 +29,9 @@ const VAZIO: Localizacoes = { porExame: {}, porCampo: {} }
  * Vazio enquanto carrega, para documento sem posição gravada (processado antes
  * de existir, ou pelo OCR local) e se a rota falhar: é só navegação, e a
  * checagem segue sem o atalho. Sem `documentId` (modal fechado) não busca.
+ * `versao` muda quando as páginas do documento são editadas: busca de novo.
  */
-export function useLocalizacoes(documentId?: string | null): Localizacoes {
+export function useLocalizacoes(documentId?: string | null, versao = 0): Localizacoes {
   const [localizacoes, setLocalizacoes] = useState<Localizacoes>(VAZIO)
 
   useEffect(() => {
@@ -53,7 +54,7 @@ export function useLocalizacoes(documentId?: string | null): Localizacoes {
     return () => {
       ativo = false
     }
-  }, [documentId])
+  }, [documentId, versao])
 
   return localizacoes
 }
@@ -75,7 +76,7 @@ export async function carregarTextoDocumento(documentId: string): Promise<LinhaT
  * ausente do laudo. Lista vazia enquanto carrega, sem posição gravada ou se a
  * rota falhar: é aviso, e a tela segue sem ele. Sem `documentId`, não busca.
  */
-export function useDivergenciasPagina(documentId?: string | null): DivergenciaPagina[] {
+export function useDivergenciasPagina(documentId?: string | null, versao = 0): DivergenciaPagina[] {
   const [divergencias, setDivergencias] = useState<DivergenciaPagina[]>([])
 
   useEffect(() => {
@@ -94,7 +95,7 @@ export function useDivergenciasPagina(documentId?: string | null): DivergenciaPa
     return () => {
       ativo = false
     }
-  }, [documentId])
+  }, [documentId, versao])
 
   return divergencias
 }
