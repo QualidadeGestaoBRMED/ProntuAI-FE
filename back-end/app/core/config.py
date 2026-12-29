@@ -145,8 +145,8 @@ class Settings:
     )
 
     # Reordenação das páginas do PDF no envio da clínica e do médico (STC-1347): ASO primeiro,
-    # voucher por último, exames agrupados por tipo. Só staging por enquanto
-    # (ligada no docker-compose.stg.yml); ver `services/reordenacao_paginas.py`.
+    # voucher por último, exames agrupados por tipo. Ligada nos composes de staging
+    # e de produção; ver `services/reordenacao_paginas.py`.
     REORDENAR_PAGINAS_NO_ENVIO = os.getenv("REORDENAR_PAGINAS_NO_ENVIO", "false").lower() == "true"
 
     # Google Drive (upload após aprovação)

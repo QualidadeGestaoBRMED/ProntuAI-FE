@@ -20,6 +20,9 @@ services:
       # Refaz no startup os envios que a troca do container interrompeu (STC-1252).
       # Exige WORKERS=1 e um back-end só neste banco.
       - RETOMAR_ENVIOS_NO_STARTUP=true
+      # Reordenação das páginas do PDF no envio da clínica e do médico (STC-1347).
+      # Para desligar: false aqui e novo deploy; o que já foi reordenado fica como está.
+      - REORDENAR_PAGINAS_NO_ENVIO=true
       # Rate limit compartilhado entre instâncias
       - REDIS_URL=${REDIS_URL:-redis://prontuai-redis:6379/0}
       # Limites por minuto (auth conta por IP; os demais por usuário logado).
