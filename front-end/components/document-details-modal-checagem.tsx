@@ -38,6 +38,7 @@ import {
 import { cn } from "@/lib/utils"
 import { authFetch } from "@/lib/auth-fetch"
 import { API_ENDPOINTS } from "@/lib/config"
+import { ORDEM_DAS_PAGINAS_VISIVEL } from "@/lib/ordem-das-paginas"
 import { AvisoDeReenvio, EnviosDoColaborador } from "@/components/envios-do-colaborador"
 import { TagReenvio } from "@/components/tag-reenvio"
 import { centralizarDepoisDoPdf } from "@/lib/rolagem"
@@ -321,7 +322,7 @@ export function DocumentDetailsModalChecagem({
   useEffect(() => {
     setDestaque(null)
   }, [result?.id])
-  // Aba "Ordem das páginas" (STC-1347, só staging): aparece quando o envio reordenou o PDF. Ir a um
+  // Aba "Ordem das páginas" (STC-1347), só na staging (`lib/ordem-das-paginas.ts`): aparece quando o envio reordenou o PDF. Ir a um
   // exame, campo ou página volta para o documento.
   const [vistaDocumento, setVistaDocumento] = useState<"documento" | "ordem">("documento")
   useEffect(() => setVistaDocumento("documento"), [result?.id])
@@ -815,7 +816,7 @@ export function DocumentDetailsModalChecagem({
 
               <div className="flex flex-col gap-3 lg:min-h-0">
                 <div className="flex items-center justify-between">
-                  {result.result.reordenacao_paginas ? (
+                  {ORDEM_DAS_PAGINAS_VISIVEL && result.result.reordenacao_paginas ? (
                     <div className="inline-flex rounded-md border p-0.5 text-sm" role="tablist" aria-label="Documento">
                       {([
                         { valor: "documento", rotulo: "Documento" },
@@ -854,7 +855,7 @@ export function DocumentDetailsModalChecagem({
                 </div>
                 <AvisoOrdemNaoAplicada reordenacao={result.result.reordenacao_paginas} />
                 <div className="h-[70vh] rounded-lg border bg-muted/20 overflow-hidden lg:h-auto lg:min-h-0 lg:flex-1">
-                  {documentUrl && vistaDocumento === "ordem" && result.result.reordenacao_paginas ? (
+                  {ORDEM_DAS_PAGINAS_VISIVEL && documentUrl && vistaDocumento === "ordem" && result.result.reordenacao_paginas ? (
                     <OrdemDasPaginas
                       arquivo={documentBlob ?? null}
                       reordenacao={result.result.reordenacao_paginas}
