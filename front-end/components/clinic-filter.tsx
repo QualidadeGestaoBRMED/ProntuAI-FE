@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useMemo, useState, type ReactNode } from "react"
 import { Check, ChevronsUpDown, Search, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -112,61 +112,92 @@ export function ClinicFilter({
               </div>
             </div>
             <div className="max-h-64 overflow-auto p-1">
-              <button
-                type="button"
-                className={cn(
-                  "flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground",
-                  ids.length === 0 && "bg-accent/10 text-accent-foreground",
-                )}
-                onClick={selectAll}
-              >
-                <Check className={cn("size-4", ids.length === 0 ? "opacity-100" : "opacity-0")} />
-                <span>Todas as clínicas</span>
-              </button>
+              <ItemClinica marcado={ids.length === 0} onClick={selectAll}>
+                Todas as clínicas
+              </ItemClinica>
               {filteredOptions.length === 0 ? (
                 <div className="px-3 py-6 text-center text-sm text-muted-foreground">Nenhuma clínica encontrada.</div>
               ) : (
                 filteredOptions.map((option) => (
-                  <button
-                    key={option.id}
-                    type="button"
-                    className={cn(
-                      "flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground",
-                      ids.includes(option.id) && "bg-accent/10 text-accent-foreground",
-                    )}
-                    onClick={() => toggleClinic(option.id)}
-                    aria-pressed={ids.includes(option.id)}
-                  >
-                    <Check className={cn("size-4", ids.includes(option.id) ? "opacity-100" : "opacity-0")} />
-                    <span className="truncate">{option.name}</span>
-                  </button>
+                  <ItemClinica key={option.id} marcado={ids.includes(option.id)} onClick={() => toggleClinic(option.id)}>
+                    {option.name}
+                  </ItemClinica>
                 ))
               )}
             </div>
+            {ids.length > 0 ? (
+              <div className="flex items-center justify-between border-t px-3 py-2 text-xs text-muted-foreground">
+                <span>
+                  {ids.length} {ids.length === 1 ? "selecionada" : "selecionadas"}
+                </span>
+                <button type="button" className="font-medium text-foreground hover:underline" onClick={selectAll}>
+                  Limpar
+                </button>
+              </div>
+            ) : null}
           </PopoverContent>
         </Popover>
       </div>
-      {showActiveChip
-        ? selected.map((option) => (
-            <Button
+      {showActiveChip && selected.length ? (
+        <div className="mb-1 flex flex-wrap items-center gap-1.5">
+          {selected.slice(0, CHIPS_VISIVEIS).map((option) => (
+            <span
               key={option.id}
-              type="button"
-              variant="secondary"
-              size="sm"
-              className="mb-0.5 gap-1 rounded-full"
-              onClick={() => toggleClinic(option.id)}
-              aria-label={`Tirar ${option.name} do filtro`}
+              className="inline-flex h-7 items-center gap-1 rounded-full border bg-background pl-2.5 pr-1 text-xs text-foreground"
             >
-              <span className="max-w-48 truncate">{option.name}</span>
-              <X className="size-3.5" />
-            </Button>
-          ))
-        : null}
-      {showActiveChip && selected.length > 1 ? (
-        <Button type="button" variant="ghost" size="sm" className="mb-0.5" onClick={selectAll}>
-          Limpar
-        </Button>
+              <span className="max-w-40 truncate">{option.name}</span>
+              <button
+                type="button"
+                className="rounded-full p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                onClick={() => toggleClinic(option.id)}
+                aria-label={`Tirar ${option.name} do filtro`}
+              >
+                <X className="size-3" />
+              </button>
+            </span>
+          ))}
+          {selected.length > CHIPS_VISIVEIS ? (
+            <span className="text-xs text-muted-foreground">+{selected.length - CHIPS_VISIVEIS}</span>
+          ) : null}
+          {selected.length > 1 ? (
+            <button
+              type="button"
+              className="px-1 text-xs font-medium text-muted-foreground hover:text-foreground hover:underline"
+              onClick={selectAll}
+            >
+              Limpar
+            </button>
+          ) : null}
+        </div>
       ) : null}
     </div>
+  )
+}
+
+// Fora do selo vira "+N": com muitas clínicas os selos empurravam os outros filtros.
+const CHIPS_VISIVEIS = 3
+
+// Linha da lista: caixa de seleção e o nome na cor do texto (o fundo colorido
+// com texto claro sumia com várias marcadas).
+function ItemClinica({ marcado, onClick, children }: { marcado: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      role="menuitemcheckbox"
+      aria-checked={marcado}
+      className="flex w-full items-center gap-2.5 rounded-sm px-2 py-2 text-left text-sm text-foreground hover:bg-muted focus-visible:bg-muted focus-visible:outline-none"
+      onClick={onClick}
+    >
+      <span
+        className={cn(
+          "grid size-4 shrink-0 place-content-center rounded-[4px] border",
+          marcado ? "border-primary bg-primary text-primary-foreground" : "border-muted-foreground/50 bg-background",
+        )}
+        aria-hidden
+      >
+        {marcado ? <Check className="size-3" strokeWidth={3} /> : null}
+      </span>
+      <span className={cn("truncate", marcado && "font-medium")}>{children}</span>
+    </button>
   )
 }
