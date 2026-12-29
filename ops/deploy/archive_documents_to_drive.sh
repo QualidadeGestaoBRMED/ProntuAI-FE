@@ -227,9 +227,22 @@ psql_run() {
   docker exec -i "$DB_CONTAINER" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -tA "$@"
 }
 
+# O PDF das paginas excluidas pelo revisor (STC-1411) segue a regra do
+# documento dele: sem isto seria orfao e nunca sairia do disco. A tabela so existe
+# depois da migracao 039.
+FONTE="documents"
+TEM_EDICOES="$(psql_run -c "SELECT to_regclass('documento_edicoes_paginas') IS NOT NULL;")" \
+  || die "Consulta ao banco falhou; nada foi apagado."
+if [ "$TEM_EDICOES" = "t" ]; then
+  FONTE="(SELECT file_path, reviewed_by, validation_status FROM documents
+          UNION ALL
+          SELECT e.arquivo_excluidas, d.reviewed_by, d.validation_status
+          FROM documento_edicoes_paginas e JOIN documents d ON d.id = e.document_id) AS arquivos"
+fi
+
 psql_run -c "
   SELECT regexp_replace(file_path, '^.*/', '')
-  FROM documents
+  FROM $FONTE
   WHERE COALESCE(file_path,'') <> ''
   GROUP BY 1
   HAVING bool_and($COND);
@@ -237,7 +250,7 @@ psql_run -c "
 
 psql_run -c "
   SELECT DISTINCT regexp_replace(file_path, '^.*/', '')
-  FROM documents
+  FROM $FONTE
   WHERE COALESCE(file_path,'') <> '';
 " | sed '/^$/d' | sort -u > "$CONHECIDOS" || die "Consulta ao banco falhou; nada foi apagado."
 
