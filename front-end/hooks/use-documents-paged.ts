@@ -5,6 +5,7 @@ import { useSession } from "next-auth/react"
 import { API_ENDPOINTS } from "@/lib/config"
 import { authFetch } from "@/lib/auth-fetch"
 import { useVisibleInterval } from "@/hooks/use-visible-interval"
+import { clinicasDoFiltro } from "@/components/clinic-filter"
 import { DocumentApi, DocumentQueue, DocumentSummaryCounts, PaginatedDocumentsResponse } from "@/types/document"
 
 type UseDocumentsPagedOptions = {
@@ -112,7 +113,8 @@ export function useDocumentsPaged(options: UseDocumentsPagedOptions) {
         url.searchParams.set("sort_dir", porPrevisao ? "asc" : "desc")
         if (search.trim()) url.searchParams.set("search", search.trim())
         if (statusFilter !== "all") url.searchParams.set("status_filter", statusFilter)
-        if (clinicFilter !== "all") url.searchParams.set("clinic_id", clinicFilter)
+        // Uma ou mais clínicas: o back-end aceita o `clinic_id` repetido.
+        for (const id of clinicasDoFiltro(clinicFilter)) url.searchParams.append("clinic_id", id)
         if (queue === "medico" && origemFilter !== "all") url.searchParams.set("origem", origemFilter)
         if (queue === "medico" && situacaoFilter !== "all") url.searchParams.set("situacao_conduta", situacaoFilter)
         const periodo = dataFilter?.periodo

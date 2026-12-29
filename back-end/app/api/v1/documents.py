@@ -207,7 +207,7 @@ def _in_memory_paged_documents(
     search: str | None,
     sort_by: str,
     sort_dir: str,
-    filter_clinic_id: str | None = None,
+    filter_clinic_id: list[str] | None = None,
     uploaded_from: datetime | None = None,
     uploaded_to: datetime | None = None,
     previsao_from: date | None = None,
@@ -226,7 +226,7 @@ def _in_memory_paged_documents(
 
     filtered = docs
     if filter_clinic_id:
-        filtered = [d for d in filtered if d.clinic_id == filter_clinic_id]
+        filtered = [d for d in filtered if d.clinic_id in filter_clinic_id]
     if normalized_search:
         filtered = [
             d for d in filtered
@@ -392,7 +392,11 @@ def list_documents_paged(
     status_filter: str | None = Query(None, pattern="^(approved|rejected|pending_review)$"),
     sort_by: str = Query("uploaded_at", pattern="^(uploaded_at|updated_at|filename|cpf|status|previsao|reviewed_at)$"),
     sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
-    filter_clinic_id: str | None = Query(None, alias="clinic_id", description="Filtra documentos de uma clínica específica"),
+    # Uma ou mais clínicas (29/12/2026): `clinic_id=a&clinic_id=b`. `Annotated` pelo mesmo motivo dos de baixo.
+    filter_clinic_id: Annotated[
+        list[str] | None,
+        Query(alias="clinic_id", description="Filtra documentos de uma ou mais clínicas (repita o parâmetro)"),
+    ] = None,
     uploaded_from: datetime | None = Query(None, description="Enviados a partir deste instante (inclusive), ISO 8601"),
     uploaded_to: datetime | None = Query(None, description="Enviados antes deste instante (exclusive), ISO 8601"),
     previsao_from: date | None = Query(None, description="Previsão de liberação a partir deste dia (inclusive), AAAA-MM-DD"),
@@ -450,6 +454,7 @@ def list_documents_paged(
         # SENDER já é limitado à própria clínica; ignora filtro externo
         if role == UserRole.SENDER:
             filter_clinic_id = None
+        filter_clinic_id = [c.strip() for c in (filter_clinic_id or []) if c and c.strip()] or None
 
         if hasattr(user_db, "list_documents_paged"):
             payload = user_db.list_documents_paged(

@@ -11,7 +11,7 @@ import re
 import time
 import json
 import logging
-from typing import List, Optional
+from typing import List, Optional, Sequence
 from datetime import date, datetime, timedelta, timezone
 from sqlalchemy import String, cast, create_engine, text, func, or_, and_, case
 from sqlalchemy.orm import sessionmaker, Session, defer
@@ -1660,7 +1660,7 @@ class PostgresUserDatabase:
         status_filter: Optional[str] = None,
         sort_by: str = "uploaded_at",
         sort_dir: str = "desc",
-        filter_clinic_id: Optional[str] = None,
+        filter_clinic_id: Optional[Sequence[str]] = None,
         uploaded_from: Optional[datetime] = None,
         uploaded_to: Optional[datetime] = None,
         previsao_from: Optional[date] = None,
@@ -1673,6 +1673,8 @@ class PostgresUserDatabase:
     ) -> dict:
         """
         Lista documentos paginados com escopo por role e filtros de fila.
+
+        `filter_clinic_id` recorta por uma ou mais clínicas (29/12/2026). Um texto só ainda vale, como uma clínica.
 
         `conduta_ml` é o filtro da fila `checagem`: "liberado" = só os que o ML liberou logo após o envio (LIBERADO, sem
         regra que exija reter), os únicos que o revisor pode aprovar sem encaminhar ao médico.
@@ -1698,6 +1700,7 @@ class PostgresUserDatabase:
         (`reviewed_at`), no mesmo intervalo semiaberto do envio. É o recorte da
         fila `medico`: o documento chega ao médico quando o revisor aprova.
         """
+        clinicas_filtro = [filter_clinic_id] if isinstance(filter_clinic_id, str) else list(filter_clinic_id or [])
         session = self._get_session()
         try:
             query_options = [defer(DocumentModel.ocr_markdown)]
@@ -1715,8 +1718,8 @@ class PostgresUserDatabase:
                 if user_id:
                     scoped_query = scoped_query.filter(DocumentModel.uploaded_by_user_id == user_id)
 
-            if filter_clinic_id:
-                scoped_query = scoped_query.filter(DocumentModel.clinic_id == filter_clinic_id)
+            if clinicas_filtro:
+                scoped_query = scoped_query.filter(DocumentModel.clinic_id.in_(clinicas_filtro))
 
             normalized_search = (search or "").strip()
             if normalized_search:
@@ -1932,8 +1935,8 @@ class PostgresUserDatabase:
                 if user_id:
                     scoped_summary_query = scoped_summary_query.filter(DocumentModel.uploaded_by_user_id == user_id)
 
-            if filter_clinic_id:
-                scoped_summary_query = scoped_summary_query.filter(DocumentModel.clinic_id == filter_clinic_id)
+            if clinicas_filtro:
+                scoped_summary_query = scoped_summary_query.filter(DocumentModel.clinic_id.in_(clinicas_filtro))
 
             if normalized_search:
                 scoped_summary_query = scoped_summary_query.filter(

@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils"
 import type { ClinicOption } from "@/hooks/use-clinic-options"
 
 type ClinicFilterProps = {
+  /** "all" (todas) ou os ids das clínicas separados por vírgula: ver `clinicasDoFiltro`. */
   value: string
   onChange: (value: string) => void
   options: ClinicOption[]
@@ -20,6 +21,20 @@ type ClinicFilterProps = {
 }
 
 const ALL_CLINICS = "all"
+
+/**
+ * O filtro aceita mais de uma clínica (29/12/2026). O valor continua um texto só,
+ * para as telas seguirem guardando e zerando o filtro como antes ("all"): com
+ * clínicas escolhidas, os ids separados por vírgula (são UUIDs, sem vírgula).
+ */
+export function clinicasDoFiltro(value: string | null | undefined): string[] {
+  if (!value || value === ALL_CLINICS) return []
+  return value.split(",").map((id) => id.trim()).filter(Boolean)
+}
+
+export function filtroDasClinicas(ids: string[]): string {
+  return ids.length ? ids.join(",") : ALL_CLINICS
+}
 
 function normalize(value: string) {
   return value
@@ -39,18 +54,31 @@ export function ClinicFilter({
 }: ClinicFilterProps) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
-  const selected = options.find((option) => option.id === value)
-  const selectedLabel = selected?.name || "Todas as clínicas"
+  const ids = clinicasDoFiltro(value)
+  const selected = ids
+    .map((id) => options.find((option) => option.id === id))
+    .filter((option): option is ClinicOption => Boolean(option))
+  const selectedLabel =
+    ids.length === 0
+      ? "Todas as clínicas"
+      : ids.length === 1
+        ? selected[0]?.name || "1 clínica"
+        : `${ids.length} clínicas`
   const filteredOptions = useMemo(() => {
     const term = normalize(query.trim())
     if (!term) return options
     return options.filter((option) => normalize(option.name).includes(term))
   }, [options, query])
 
-  const selectClinic = (nextValue: string) => {
-    onChange(nextValue)
+  // "Todas" limpa e fecha; uma clínica entra ou sai da seleção e a lista fica
+  // aberta, para marcar outras.
+  const selectAll = () => {
+    onChange(ALL_CLINICS)
     setOpen(false)
     setQuery("")
+  }
+  const toggleClinic = (id: string) => {
+    onChange(filtroDasClinicas(ids.includes(id) ? ids.filter((atual) => atual !== id) : [...ids, id]))
   }
 
   return (
@@ -88,11 +116,11 @@ export function ClinicFilter({
                 type="button"
                 className={cn(
                   "flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground",
-                  value === ALL_CLINICS && "bg-accent/10 text-accent-foreground",
+                  ids.length === 0 && "bg-accent/10 text-accent-foreground",
                 )}
-                onClick={() => selectClinic(ALL_CLINICS)}
+                onClick={selectAll}
               >
-                <Check className={cn("size-4", value === ALL_CLINICS ? "opacity-100" : "opacity-0")} />
+                <Check className={cn("size-4", ids.length === 0 ? "opacity-100" : "opacity-0")} />
                 <span>Todas as clínicas</span>
               </button>
               {filteredOptions.length === 0 ? (
@@ -104,11 +132,12 @@ export function ClinicFilter({
                     type="button"
                     className={cn(
                       "flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground",
-                      value === option.id && "bg-accent/10 text-accent-foreground",
+                      ids.includes(option.id) && "bg-accent/10 text-accent-foreground",
                     )}
-                    onClick={() => selectClinic(option.id)}
+                    onClick={() => toggleClinic(option.id)}
+                    aria-pressed={ids.includes(option.id)}
                   >
-                    <Check className={cn("size-4", value === option.id ? "opacity-100" : "opacity-0")} />
+                    <Check className={cn("size-4", ids.includes(option.id) ? "opacity-100" : "opacity-0")} />
                     <span className="truncate">{option.name}</span>
                   </button>
                 ))
@@ -117,16 +146,25 @@ export function ClinicFilter({
           </PopoverContent>
         </Popover>
       </div>
-      {showActiveChip && selected ? (
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          className="mb-0.5 gap-1 rounded-full"
-          onClick={() => onChange(ALL_CLINICS)}
-        >
-          <span className="max-w-48 truncate">{selected.name}</span>
-          <X className="size-3.5" />
+      {showActiveChip
+        ? selected.map((option) => (
+            <Button
+              key={option.id}
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="mb-0.5 gap-1 rounded-full"
+              onClick={() => toggleClinic(option.id)}
+              aria-label={`Tirar ${option.name} do filtro`}
+            >
+              <span className="max-w-48 truncate">{option.name}</span>
+              <X className="size-3.5" />
+            </Button>
+          ))
+        : null}
+      {showActiveChip && selected.length > 1 ? (
+        <Button type="button" variant="ghost" size="sm" className="mb-0.5" onClick={selectAll}>
+          Limpar
         </Button>
       ) : null}
     </div>
