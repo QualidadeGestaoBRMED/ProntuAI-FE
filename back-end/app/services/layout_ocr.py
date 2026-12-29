@@ -327,7 +327,7 @@ def normalizar_linhas(linhas: list[LinhaPosicionada], normalizar: Callable[[str]
     return [f" {normalizar(l.texto)} " for l in linhas]
 
 
-def localizar_termos(
+def achar_linhas(
     linhas: list[LinhaPosicionada],
     normalizadas: list[str],
     termos: Iterable[str],
@@ -335,7 +335,7 @@ def localizar_termos(
     titulos: Iterable[re.Pattern] = (),
     principais: Iterable[re.Pattern] = (),
     linhas_lista: Collection[int] = (),
-) -> list[dict[str, Any]]:
+) -> list[LinhaPosicionada]:
     """
     Linhas onde algum dos termos aparece como palavra inteira, ou que são um
     título de laudo do exame (`titulos_do_exame`), já na ordem em que a tela
@@ -386,7 +386,12 @@ def localizar_termos(
             em_lista = 2 if linha.pagina in paginas_lista else int(ordem in linhas_lista)
             achados.append((em_lista, not forte, "ANAMNESE" in texto, not linha.cabecalho, ordem, linha))
     achados.sort(key=lambda a: a[:5])
+    return [linha for *_, linha in achados]
+
+
+def localizar_termos(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+    """As primeiras `MAX_OCORRENCIAS` de `achar_linhas`, no formato da tela (página e caixa)."""
     return [
         {"pagina": linha.pagina, "caixas": [caixa_json(linha.caixa)]}
-        for *_, linha in achados[:MAX_OCORRENCIAS]
+        for linha in achar_linhas(*args, **kwargs)[:MAX_OCORRENCIAS]
     ]

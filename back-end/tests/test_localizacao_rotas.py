@@ -289,6 +289,8 @@ def test_sem_pessoa_no_payload_nao_ha_alerta(monkeypatch):
 def test_exame_de_um_parametro_tambem_procura_os_nomes_do_resultado(monkeypatch):
     # O laudo de TRIGLICERÍDEOS se chama "TRIGLICÉRIDES" e o clique caía só na lista do ASO (15/12/2026).
     rota = carregar(monkeypatch, BancoFalso())
-    assert "TRIGLICERIDES" in rota._nomes_do_resultado("TRIGLICERÍDEOS")
-    assert rota._nomes_do_resultado("LIPIDOGRAMA") == set()  # mais de um parâmetro: o nome do exame basta
-    assert rota._nomes_do_resultado("AUDIOMETRIA TONAL") == set()
+    from app.services import localizacao_exames as rota
+
+    assert "TRIGLICERIDES" in rota.nomes_do_resultado("TRIGLICERÍDEOS")
+    assert rota.nomes_do_resultado("LIPIDOGRAMA") == set()  # mais de um parâmetro: o nome do exame basta
+    assert rota.nomes_do_resultado("AUDIOMETRIA TONAL") == set()
