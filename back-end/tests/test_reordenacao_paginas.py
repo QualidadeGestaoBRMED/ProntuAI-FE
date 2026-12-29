@@ -459,3 +459,53 @@ def test_comprovante_impresso_junto_com_o_aso_nao_vira_aso():
 
 def test_teste_de_cores_e_acuidade_visual():
     assert reordenacao_paginas.tipo_da_pagina("PACIENTE: Fulano\nEXAME:\nTESTE DE CORES - BINOCULAR\nOBS:", 9) == "acuidade_visual"
+
+
+# ── Sinais de ordem possivelmente errada (monitoramento, 28/12/2026) ────────
+
+_TEXTO = "palavras suficientes para a página não ser tratada como em branco"
+
+
+def _pags(*textos: str) -> list[tuple[str, int]]:
+    return [(t, len(t.split())) for t in textos]
+
+
+def test_pagina_sem_tipo_e_sinal_mas_email_e_orientacoes_nao():
+    paginas = _pags("ATESTADO DE SAÚDE OCUPACIONAL " + _TEXTO, "LAUDO DESCONHECIDO " + _TEXTO,
+                    "De: a@b.com\nPara: c@d.com\nAssunto: kit " + _TEXTO)
+    tipos = ["aso", "outro", "outro"]
+    assert reordenacao_paginas.diagnosticar(paginas, tipos, [1, 2, 3]) == {"sem_tipo": [2]}
+
+
+def test_folha_entre_duas_do_mesmo_exame_e_numeracao_partida():
+    paginas = _pags("ASO " + _TEXTO, "AUDIOMETRIA Página 1/3 " + _TEXTO, "OUTRA COISA Página 2/3 " + _TEXTO,
+                    "AUDIOMETRIA Página 3/3 " + _TEXTO)
+    tipos = ["aso", "audiometria", "laboratorio", "audiometria"]
+    sinais = reordenacao_paginas.diagnosticar(paginas, tipos, [1, 2, 4, 3])
+    assert sinais["entre_folhas_do_mesmo_exame"] == [3]
+    assert sinais["numeracao_partida"] == [2, 3, 4]
+
+
+def test_numeracao_do_navegador_nao_parte_laudo():
+    paginas = _pags("ASO " + _TEXTO + "\nhttps://portal.exemplo/x\n1/2", "HEMOGRAMA " + _TEXTO + "\nhttps://portal.exemplo/x\n2/2")
+    assert reordenacao_paginas.diagnosticar(paginas, ["aso", "laboratorio"], [1, 2]) == {}
+
+
+def test_folhas_fora_de_ordem_no_grupo_e_laudo_seguinte_nao():
+    paginas = _pags("ASO " + _TEXTO, "ECG Página 3/3 " + _TEXTO, "ECG Página 2/3 " + _TEXTO,
+                    "AUDIO Página 2/2 " + _TEXTO, "AUDIO Página 1/2 " + _TEXTO)
+    tipos = ["aso", "eletrocardiograma", "eletrocardiograma", "audiometria", "audiometria"]
+    sinais = reordenacao_paginas.diagnosticar(paginas, tipos, [1, 2, 3, 4, 5])
+    assert sinais == {"folhas_fora_de_ordem": [3]}
+
+
+def test_documento_sem_aso():
+    paginas = _pags("HEMOGRAMA " + _TEXTO)
+    assert reordenacao_paginas.diagnosticar(paginas, ["laboratorio"], [1]) == {"sem_aso": []}
+
+
+def test_sinais_vao_no_resultado_da_reordenacao():
+    markdown, layout = _ocr([["HEMOGRAMA COMPLETO", _TEXTO], ["ATESTADO DE SAÚDE OCUPACIONAL", _TEXTO]])
+    _, _, reordenacao = reordenacao_paginas.aplicar(markdown, layout, _pdf(2))
+    assert reordenacao["sinais"] == {}
+    assert set(reordenacao_paginas.ONDE_CORRIGIR) == set(reordenacao_paginas.SINAIS)

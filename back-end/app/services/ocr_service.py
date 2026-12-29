@@ -1728,7 +1728,7 @@ async def _ocr_pipeline_impl(
         metrics.OCR_DURACAO.record(time.perf_counter() - start_total, {"motor": motor_metrica})
         logger.info(f"[OCR] Pipeline OCR finalizado em {time.perf_counter() - start_total:.2f}s")
 
-    # Reordenação das páginas (envio da clínica e do médico, só staging): antes de tudo o que
+    # Reordenação das páginas (envio da clínica e do médico): antes de tudo o que
     # lê o markdown, para a numeração nova valer em todas as etapas seguintes.
     # Falhou, segue na ordem em que chegou.
     reordenacao = None
@@ -1738,13 +1738,16 @@ async def _ocr_pipeline_impl(
             if aplicado is not None:
                 markdown, layout, reordenacao = aplicado
                 logger.info(
-                    "[OCR] Reordenação de páginas: %s",
+                    "[OCR] Reordenação de páginas: %s; sinais: %s",
                     "ordem alterada" if reordenacao["alterada"] else "ordem mantida",
+                    ", ".join(reordenacao.get("sinais") or {}) or "nenhum",
                 )
             else:
                 logger.info("[OCR] Reordenação de páginas não aplicada: páginas do OCR não batem com o PDF")
+            reordenacao_paginas.registrar_metricas(reordenacao)
         except Exception as erro_reordenacao:
             logger.warning("[OCR] Reordenação de páginas ignorada: %s", type(erro_reordenacao).__name__)
+            reordenacao_paginas.registrar_metricas(None, "erro")
 
     # Salvar markdown
     caminho_md = None

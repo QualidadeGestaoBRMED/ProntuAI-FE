@@ -1,5 +1,5 @@
 """
-Reordenação das páginas do PDF no envio da clínica e do médico (STC-1347, só staging por ora).
+Reordenação das páginas do PDF no envio da clínica e do médico (STC-1347).
 
 O PDF chega na ordem em que foi escaneado. Este passo, logo depois do OCR
 por página, classifica cada página pelo texto lido e regrava o documento com o
@@ -15,9 +15,9 @@ guarda (`v1_brmed._reordenar_arquivo_guardado`), a partir da `ordem` gravada no
 resultado — que é também o que a aba "Ordem das páginas" da Checagem mostra.
 
 O classificador veio do protótipo do Gabriel, com as correções
-medidas em 3.359 documentos de dezembro (18/12/2026). A lista de tipos fica aqui
-de propósito enquanto o passo é só de staging; antes de ir para produção ela
-passa para o Catálogo de Exames, como o resto da identificação de laudo.
+medidas em 3.359 documentos de dezembro (18/12/2026). A lista de tipos ainda
+fica aqui; falta passá-la para o Catálogo de Exames, como o resto da
+identificação de laudo.
 
 Qualquer dúvida (sem marcadores, páginas faltando, PDF que não abre) devolve
 None: o documento segue na ordem em que chegou, como era antes.
@@ -386,6 +386,96 @@ def ordem_por_tipo(tipos: list[str], numeracoes: Optional[list[Numeracao]] = Non
 
 
 # ---------------------------------------------------------------------------
+# Sinais de ordem possivelmente errada (monitoramento, 28/12/2026)
+# ---------------------------------------------------------------------------
+
+# Não há gabarito humano da ordem: a precisão é acompanhada pelo que o próprio
+# classificador deixa de pista. Cada sinal aponta a página e o trecho DESTE
+# arquivo onde a correção costuma morar. Vão para o resultado do documento
+# (`reordenacao_paginas.sinais`), para as métricas do Grafana e para o
+# `scripts/auditar_reordenacao.py`, que lista os casos para corrigir.
+ONDE_CORRIGIR = {
+    "sem_tipo": "título não reconhecido: TIPOS ou TITULOS_ALTERNATIVOS",
+    "entre_folhas_do_mesmo_exame": "folha no meio de um laudo que não herdou o tipo: herdar_do_laudo_em_volta",
+    "numeracao_partida": "folhas seguidas do mesmo laudo (2/3, 3/3) em tipos diferentes: herdar_da_continuacao "
+                         "ou o tipo de uma delas",
+    "folhas_fora_de_ordem": "numeração do laudo decrescente dentro do grupo: _ordenar_folhas ou numeracao_impressa",
+    "sem_aso": "nenhuma página reconhecida como ASO: padrão do aso em TIPOS",
+}
+SINAIS = tuple(ONDE_CORRIGIR)
+
+
+def _outro_de_proposito(texto: str) -> bool:
+    """Página que o classificador manda para "outro" por regra (e-mail, comprovante, orientações, declaração)."""
+    topo = _topo(texto)
+    return _papel_avulso(topo) or bool(_RE_ORIENTACOES.search(texto) or _RE_OUTRO_DOCUMENTO.search(topo))
+
+
+def _numeracao_do_laudo(texto: str) -> Numeracao:
+    """Só a numeração que o laudo imprime ("Página 2/3"). A do navegador numera a impressão inteira, não o laudo."""
+    m = _RE_NUMERACAO.search(texto)
+    if not m:
+        return None
+    folha, total = int(m.group(1)), int(m.group(2))
+    return (folha, total) if total > 1 and 1 <= folha <= total else None
+
+
+def diagnosticar(paginas: list[tuple[str, int]], tipos: list[str], ordem: list[int]) -> dict[str, list[int]]:
+    """
+    Sinais de que a ordem pode ter errado, com as páginas (números de chegada)
+    em que aparecem. Só os sinais presentes; `sem_aso` vale para o documento e
+    vem com a lista vazia.
+    """
+    total = len(tipos)
+    numeracoes = [_numeracao_do_laudo(texto) for texto, _ in paginas]
+    sinais: dict[str, set[int]] = {nome: set() for nome in SINAIS}
+    for i, tipo in enumerate(tipos):
+        if tipo == "outro" and not _outro_de_proposito(paginas[i][0]):
+            sinais["sem_tipo"].add(i + 1)
+        if 0 < i < total - 1:
+            antes, depois = tipos[i - 1], tipos[i + 1]
+            if antes == depois and antes not in _TIPOS_SEM_CONTINUACAO and tipo not in (antes, "em_branco"):
+                sinais["entre_folhas_do_mesmo_exame"].add(i + 1)
+        if i + 1 < total:
+            a, b = numeracoes[i], numeracoes[i + 1]
+            if a and b and a[1] == b[1] and b[0] == a[0] + 1 and tipo != tipos[i + 1]:
+                sinais["numeracao_partida"].update((i + 1, i + 2))
+    for p, q in zip(ordem, ordem[1:]):
+        a, b = numeracoes[p - 1], numeracoes[q - 1]
+        # 2/2 seguido de 1/2 é o laudo seguinte; 3/3 seguido de 2/3 é folha fora de ordem.
+        if tipos[p - 1] == tipos[q - 1] and a and b and a[1] == b[1] and 1 < b[0] < a[0]:
+            sinais["folhas_fora_de_ordem"].add(q)
+    saida = {nome: sorted(paginas_) for nome, paginas_ in sinais.items() if paginas_}
+    if "aso" not in tipos:
+        saida["sem_aso"] = []
+    return saida
+
+
+def registrar_metricas(reordenacao: Optional[dict], resultado: Optional[str] = None) -> None:
+    """Conta o documento no Grafana. `resultado` só quando não houve reordenação (nao_aplicada | erro)."""
+    from app.core import metrics
+
+    try:
+        if not reordenacao:
+            metrics.REORDENACAO_DOCUMENTOS.add(1, {"resultado": resultado or "nao_aplicada"})
+            return
+        metrics.REORDENACAO_DOCUMENTOS.add(1, {"resultado": "alterada" if reordenacao.get("alterada") else "mantida"})
+        for tipo, quantidade in sorted(_contar(reordenacao.get("tipos") or []).items()):
+            metrics.REORDENACAO_PAGINAS.add(quantidade, {"tipo": tipo})
+        for sinal in reordenacao.get("sinais") or {}:
+            metrics.REORDENACAO_SINAIS.add(1, {"sinal": sinal})
+    except Exception:  # métrica nunca derruba o envio
+        pass
+
+
+def _contar(itens: list[str]) -> dict[str, int]:
+    contagem: dict[str, int] = {}
+    for item in itens:
+        contagem[item] = contagem.get(item, 0) + 1
+    return contagem
+
+
+# ---------------------------------------------------------------------------
 # Aplicar a ordem
 # ---------------------------------------------------------------------------
 
@@ -449,7 +539,8 @@ def aplicar(markdown: str, layout: list[list], conteudo_pdf: bytes) -> Optional[
 
         {"versao": 1, "estrategia": "por_tipo", "alterada": bool,
          "ordem": [nº original da 1ª página nova, ...],
-         "tipos": [tipo da página original 1, 2, ...]}
+         "tipos": [tipo da página original 1, 2, ...],
+         "sinais": {sinal: [páginas originais], ...}}   # ver `diagnosticar`
 
     None quando não dá para reordenar com segurança. Quando a ordem não muda, o
     markdown e o layout voltam intactos e `alterada` é False (a aba mostra a
@@ -468,7 +559,8 @@ def aplicar(markdown: str, layout: list[list], conteudo_pdf: bytes) -> Optional[
     tipos = classificar_paginas(paginas, numeracoes)
     ordem = ordem_por_tipo(tipos, numeracoes)
     alterada = ordem != list(range(1, total + 1))
-    reordenacao = {"versao": VERSAO, "estrategia": ESTRATEGIA, "alterada": alterada, "ordem": ordem, "tipos": tipos}
+    reordenacao = {"versao": VERSAO, "estrategia": ESTRATEGIA, "alterada": alterada, "ordem": ordem, "tipos": tipos,
+                   "sinais": diagnosticar(paginas, tipos, ordem)}
     if not alterada:
         return markdown, layout, reordenacao
 

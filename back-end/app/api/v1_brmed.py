@@ -111,6 +111,7 @@ def _reordenar_arquivo_guardado(stored_path: str | None, resultado: dict, job_id
         os.replace(provisorio, destino)
         reordenacao.pop("arquivo_original", None)  # reaproveitado de um envio que ainda guardava os dois
         reordenacao["arquivo_reordenado"] = True
+        metrics.REORDENACAO_REGRAVACAO.add(1, {"resultado": "ok"})
         logger.info("[JOB %s] PDF regravado com as páginas reordenadas", job_id)
     except Exception as erro:
         # O OCR já está na numeração nova. Se o PDF se deixa reordenar e só a
@@ -122,6 +123,7 @@ def _reordenar_arquivo_guardado(stored_path: str | None, resultado: dict, job_id
             reordenacao["reordenar_na_leitura"] = True
         else:
             reordenacao["arquivo_reordenado"] = False
+        metrics.REORDENACAO_REGRAVACAO.add(1, {"resultado": "na_leitura" if reordenado is not None else "falhou"})
         # O arquivo guardado continua o que chegou: o provisório sobraria sem ninguém apontar para ele.
         if provisorio is not None:
             provisorio.unlink(missing_ok=True)
