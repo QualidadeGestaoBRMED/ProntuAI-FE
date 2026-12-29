@@ -479,10 +479,18 @@ def _contar(itens: list[str]) -> dict[str, int]:
 # Aplicar a ordem
 # ---------------------------------------------------------------------------
 
-def renumerar_markdown(markdown: str, ordem: list[int]) -> str:
+def _ordem_vale(ordem: list[int], paginas: Any, parcial: bool) -> bool:
+    """A `ordem` tem todas as `paginas`, uma vez cada. `parcial` (a edição do revisor, STC-1411) deixa faltar página:
+    a que falta sai do documento."""
+    if len(set(ordem)) != len(ordem) or not ordem:
+        return False
+    return set(ordem) <= set(paginas) if parcial else sorted(ordem) == sorted(paginas)
+
+
+def renumerar_markdown(markdown: str, ordem: list[int], parcial: bool = False) -> str:
     """O markdown com as páginas na `ordem`, numeradas de novo a partir de 1."""
     divisao = _dividir(markdown)
-    if divisao is None or sorted(ordem) != sorted(divisao[1]):
+    if divisao is None or not _ordem_vale(ordem, divisao[1], parcial):
         raise ValueError("ordem não corresponde às páginas do markdown")
     preambulo, trechos = divisao
 
@@ -496,7 +504,7 @@ def renumerar_markdown(markdown: str, ordem: list[int]) -> str:
     return "\n\n".join([preambulo.rstrip("\n"), *paginas]) if preambulo.strip() else "\n\n".join(paginas)
 
 
-def renumerar_layout(linhas: list[list], ordem: list[int]) -> list[list]:
+def renumerar_layout(linhas: list[list], ordem: list[int], parcial: bool = False) -> list[list]:
     """
     As linhas do layout agrupadas na `ordem` e com a página nova. A ordem das
     linhas dentro da página não muda: `layout_ocr.alinhar` pareia o layout com
@@ -506,7 +514,7 @@ def renumerar_layout(linhas: list[list], ordem: list[int]) -> list[list]:
     por_pagina: dict[int, list[list]] = {}
     for linha in linhas:
         por_pagina.setdefault(int(linha[0]), []).append(linha)
-    if set(por_pagina) - set(nova_posicao):
+    if not parcial and set(por_pagina) - set(nova_posicao):
         raise ValueError("layout com página fora da ordem")
     return [[nova_posicao[original], *linha[1:]] for original in ordem for linha in por_pagina.get(original, [])]
 
@@ -517,12 +525,12 @@ def contar_paginas(conteudo: bytes) -> int:
     return len(PdfReader(io.BytesIO(conteudo)).pages)
 
 
-def reordenar_pdf(conteudo: bytes, ordem: list[int]) -> bytes:
+def reordenar_pdf(conteudo: bytes, ordem: list[int], parcial: bool = False) -> bytes:
     """O PDF com as páginas na `ordem` (números do original, a partir de 1)."""
     from PyPDF2 import PdfReader, PdfWriter
 
     leitor = PdfReader(io.BytesIO(conteudo))
-    if sorted(ordem) != list(range(1, len(leitor.pages) + 1)):
+    if not _ordem_vale(ordem, range(1, len(leitor.pages) + 1), parcial):
         raise ValueError("ordem não corresponde às páginas do PDF")
     escritor = PdfWriter()
     for numero in ordem:
