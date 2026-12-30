@@ -840,6 +840,11 @@ def envios_do_colaborador(document_id: str, current_user: User = Depends(require
     }
 
 
+_PAGINAS_EDITADAS = (
+    "As páginas deste documento foram editadas depois que você o abriu. Abra-o de novo antes de decidir."
+)
+
+
 def _pdf_montado_na_leitura(document: Document, caminho: str) -> bytes | None:
     """
     O PDF como o revisor o editou (STC-1411), ou na ordem do OCR quando o envio
@@ -979,14 +984,12 @@ async def update_document(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento não encontrado")
 
         # O PDF foi editado (STC-1411) depois de esta tela abrir: a decisão seria sobre páginas que já não são essas, e o
-        # payload dela apagaria a análise nova.
-        if isinstance(payload.result_payload, dict) and (
-            edicao_paginas.versao(payload.result_payload) != edicao_paginas.versao(document.result_payload)
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="As páginas deste documento foram editadas depois que você o abriu. Abra-o de novo antes de decidir.",
-            )
+        # payload dela apagaria a análise nova. Decisão sem payload não diz que versão viu: vale como a de antes de
+        # qualquer edição.
+        versao_das_paginas = edicao_paginas.versao(document.result_payload)
+        if isinstance(payload.result_payload, dict) or payload.validation_status:
+            if edicao_paginas.versao(payload.result_payload) != versao_das_paginas:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_PAGINAS_EDITADAS)
         # A ordem das páginas só muda pela rota de edição, que registra quem mudou.
         if isinstance(payload.result_payload, dict):
             payload.result_payload.pop("edicao_paginas", None)
@@ -1108,6 +1111,7 @@ async def update_document(
                 rejection_codes=rejection_codes,
                 encaminhar_medico=encaminhar_medico,
                 observacao_encaminhamento=observacao_encaminhamento,
+                versao_das_paginas=versao_das_paginas,
             )
         except TypeError:
             # Compatibilidade com implementações antigas do backend de persistência.
@@ -1123,6 +1127,9 @@ async def update_document(
                 approval_reason=approval_reason,
                 rejection_reason=rejection_reason,
             )
+        # Uma edição entrou entre a leitura lá de cima e a gravação: nada foi gravado.
+        if updated is None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_PAGINAS_EDITADAS)
         # Métrica de qualidade: uma decisão humana por documento revisado —
         # inclusive quando o revisor concorda com a IA e o status não muda.
         if e_decisao:

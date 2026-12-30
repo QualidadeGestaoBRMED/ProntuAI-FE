@@ -8,6 +8,7 @@ O PDF tem páginas em branco de larguras diferentes, para saber qual página foi
 """
 from __future__ import annotations
 
+import asyncio
 import importlib
 import io
 import sys
@@ -15,7 +16,7 @@ import types
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from PyPDF2 import PdfReader, PdfWriter
 
@@ -388,3 +389,53 @@ def test_ordem_errada_documento_inexistente_e_arquivo_sumido(tela):
     assert tela.cliente.put("/v1/documents/x/paginas", json={"ordem": [1]}).status_code == 404
     (tela.pasta / "job_exame.pdf").unlink()
     assert tela.cliente.put(URL, json={"ordem": [2, 1, 3, 4]}).status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# A decisão do revisor e a abertura do PDF
+# ---------------------------------------------------------------------------
+
+def _decidir(monkeypatch, guardado, pedido, banco_recusa=False):
+    """O PATCH da decisão num documento com `guardado` no banco; devolve o banco."""
+    from fastapi import BackgroundTasks
+
+    from app.models.document import DocumentUpdate
+    from tests.patch_documento_falso import BancoDoPatch, carregar, documento_do_patch, usuario
+
+    banco = BancoDoPatch(documento_do_patch(result_payload=guardado))
+    if banco_recusa:
+        banco.update_document = lambda **campos: None
+    documents = carregar(monkeypatch, "app.api.v1.documents", banco)
+    monkeypatch.setattr(documents.fila_conduta, "CONDUTA_NA_APROVACAO", False)
+    asyncio.run(documents.update_document(
+        document_id="doc1", payload=DocumentUpdate(**pedido), background_tasks=BackgroundTasks(),
+        current_user=usuario("revisora", UserRole.CHECKER),
+    ))
+    return banco
+
+
+EDITADO = {"edicao_paginas": {"versao": 2, "paginas_excluidas": 1, "ordem": [2, 1]}}
+
+
+def test_decisao_leva_ao_banco_a_versao_que_viu_e_nao_muda_a_ordem(monkeypatch):
+    tela_do_revisor = {"edicao_paginas": {"versao": 2, "ordem": [1]}}
+    banco = _decidir(monkeypatch, dict(EDITADO), {"validation_status": "validated", "result_payload": tela_do_revisor})
+    assert banco.gravado["versao_das_paginas"] == 2
+    assert banco.gravado["result_payload"]["edicao_paginas"] == EDITADO["edicao_paginas"]
+
+
+@pytest.mark.parametrize("pedido", [
+    {"validation_status": "validated", "result_payload": {"edicao_paginas": {"versao": 1}}},
+    {"validation_status": "rejected", "result_payload": {}},
+    {"validation_status": "validated"},
+])
+def test_decisao_com_versao_antiga_ou_sem_versao_e_recusada(monkeypatch, pedido):
+    with pytest.raises(HTTPException) as erro:
+        _decidir(monkeypatch, dict(EDITADO), pedido)
+    assert erro.value.status_code == 409
+
+
+def test_edicao_que_entra_durante_a_decisao_recusa_a_decisao(monkeypatch):
+    with pytest.raises(HTTPException) as erro:
+        _decidir(monkeypatch, {}, {"validation_status": "validated", "result_payload": {}}, banco_recusa=True)
+    assert erro.value.status_code == 409

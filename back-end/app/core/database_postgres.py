@@ -2690,18 +2690,31 @@ class PostgresUserDatabase:
         review_timing: Optional[dict] = None,
         rejection_codes: Optional[List[dict]] = None,
         encaminhar_medico: Optional[bool] = None,
-        observacao_encaminhamento: Optional[str] = None
-    ) -> Document:
+        observacao_encaminhamento: Optional[str] = None,
+        versao_das_paginas: Optional[int] = None,
+    ) -> Optional[Document]:
         """Atualiza documento.
 
         `review_timing` são os incrementos já sanitizados de
         `app/services/review_timing.py` — nunca o payload cru do cliente.
+
+        `versao_das_paginas` é a edição do PDF (STC-1411) que a decisão viu. Com ela, a linha fica travada até gravar,
+        e devolve None, sem gravar nada, se outra edição entrou nesse meio-tempo.
         """
         session = self._get_session()
         try:
-            doc_model = session.query(DocumentModel).filter(DocumentModel.id == document_id).first()
+            consulta = session.query(DocumentModel).filter(DocumentModel.id == document_id)
+            if versao_das_paginas is not None:
+                consulta = consulta.with_for_update()
+            doc_model = consulta.first()
             if not doc_model:
                 raise ValueError(f"Document {document_id} not found")
+            if versao_das_paginas is not None:
+                gravado = json.loads(doc_model.result_payload or "{}")
+                edicao = gravado.get("edicao_paginas") if isinstance(gravado, dict) else None
+                if int((edicao or {}).get("versao") or 0) != versao_das_paginas:
+                    session.rollback()
+                    return None
 
             # Atualiza campos
             if validation_status is not None:
@@ -2723,7 +2736,6 @@ class PostgresUserDatabase:
             if uploaded_by_user_email is not None:
                 doc_model.uploaded_by_user_email = uploaded_by_user_email
             if result_payload is not None:
-                import json
                 doc_model.result_payload = json.dumps(result_payload, ensure_ascii=False)
                 compact_payload = self._compact_payload_for_storage(result_payload)
                 doc_model.result_payload_compact = json.dumps(compact_payload, ensure_ascii=False) if compact_payload is not None else None
