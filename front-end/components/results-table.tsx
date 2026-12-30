@@ -24,7 +24,7 @@ import {
 import { ProcessResult } from "@/types/process"
 import { Download, Eye, Search, FileDown } from "lucide-react"
 import { cn } from "@/lib/utils"
-import { ClinicFilter, clinicasDoFiltro } from "@/components/clinic-filter"
+import { ClinicasEscolhidas, ClinicFilter, clinicasDoFiltro } from "@/components/clinic-filter"
 import type { ClinicOption } from "@/hooks/use-clinic-options"
 import { CLASSE_TAG_REENVIO, rotuloReenvio } from "@/lib/reenvio"
 import { TagReenvio } from "@/components/tag-reenvio"
@@ -242,6 +242,16 @@ export function ResultsTable({
     )
   }
 
+  const filtrarClinicas = (value: string) => {
+    if (serverMode) {
+      onClinicFilterChange?.(value)
+      onPageChange?.(1)
+    } else {
+      setClinicFilter(value)
+      setCurrentPage(1)
+    }
+  }
+
   return (
     <div className={cn("flex h-full min-h-0 flex-col gap-4", className)}>
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end">
@@ -287,18 +297,9 @@ export function ResultsTable({
         {showClinicFilter ? (
           <ClinicFilter
             value={effectiveClinicFilter}
-            onChange={(value) => {
-              if (serverMode) {
-                onClinicFilterChange?.(value)
-                onPageChange?.(1)
-              } else {
-                setClinicFilter(value)
-                setCurrentPage(1)
-              }
-            }}
+            onChange={filtrarClinicas}
             options={clinicOptions}
             loading={clinicOptionsLoading}
-            showActiveChip
             className="lg:w-auto"
           />
         ) : null}
@@ -313,6 +314,9 @@ export function ResultsTable({
           Exportar CSV
         </Button>
       </div>
+      {showClinicFilter ? (
+        <ClinicasEscolhidas value={effectiveClinicFilter} onChange={filtrarClinicas} options={clinicOptions} />
+      ) : null}
 
       <div className="flex-1 min-h-0 overflow-auto border rounded-lg">
         <Table>
