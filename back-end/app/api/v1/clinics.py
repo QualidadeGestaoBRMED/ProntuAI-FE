@@ -103,9 +103,10 @@ async def list_clinic_options(current_user: User = Depends(get_current_user)):
                 detail="Sem permissão para listar opções de clínicas",
             )
         clinics = user_db.get_all_clinics(include_inactive=False)
+        # Há nome cadastrado com espaço na frente, que ia para o topo da lista.
         options = sorted(
-            ({"id": c.id, "name": c.name} for c in clinics),
-            key=lambda option: (option["name"] or "").lower(),
+            ({"id": c.id, "name": (c.name or "").strip()} for c in clinics),
+            key=lambda option: option["name"].lower(),
         )
         return options
     except HTTPException:
