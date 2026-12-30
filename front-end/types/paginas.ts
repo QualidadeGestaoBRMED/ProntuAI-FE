@@ -29,4 +29,7 @@ export type PaginasDocumento = {
 export type EdicaoSalva = {
   documento: DocumentApi
   exames_sem_laudo: string[]
+  /** Veredito da IA antes e depois: excluir página refaz a análise e pode mudá-lo. */
+  status_antes: string | null
+  status_depois: string | null
 }

@@ -42,6 +42,9 @@ type Ordem = number[]
 
 const rotuloDoTipo = (tipo?: string) => ROTULO_TIPO[tipo ?? "outro"] ?? tipo ?? "Outro"
 
+/** O veredito da IA, com o nome que a lista da Checagem usa. */
+const rotuloDoStatus = (status: string | null) => (status === "validated" ? "Aprovado pela IA" : "Rejeitado pela IA")
+
 /** A API manda a data em UTC sem o fuso. */
 const dataLocal = (iso: string) => new Date(/Z|[+-]\d\d:\d\d$/.test(iso) ? iso : `${iso}Z`)
 
@@ -183,8 +186,18 @@ export function EditorPaginas({
       const salvo: EdicaoSalva = await resposta.json()
       onFechar()
       onSalvo(salvo.documento)
-      if (salvo.exames_sem_laudo.length) {
-        toast.warning(`Páginas salvas. Ficou sem laudo: ${salvo.exames_sem_laudo.join(", ")}.`, { duration: 10000 })
+      const avisos = [
+        salvo.exames_sem_laudo.length > 0 && `Ficou sem laudo: ${salvo.exames_sem_laudo.join(", ")}.`,
+        salvo.status_antes !== salvo.status_depois &&
+          `O documento passou de "${rotuloDoStatus(salvo.status_antes)}" para "${rotuloDoStatus(salvo.status_depois)}". A decisão continua sendo sua.`,
+      ].filter(Boolean)
+      if (avisos.length) {
+        toast.warning("Páginas salvas", {
+          description: avisos.join(" "),
+          duration: 12000,
+          // No canto de sempre ele cobriria o Aprovar e o Rejeitar.
+          position: "top-center",
+        })
       } else {
         toast.success("Páginas salvas.")
       }
