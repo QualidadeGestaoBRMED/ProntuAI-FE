@@ -86,6 +86,10 @@ def main() -> int:
             if document is None or not layout:
                 contagem["sem documento ou sem layout"] += 1
                 continue
+            # Páginas editadas pelo revisor (STC-1411): o arquivo guardado continua completo, com outra numeração.
+            if (document.result_payload or {}).get("edicao_paginas"):
+                contagem["páginas editadas pelo revisor"] += 1
+                continue
             # Reordenado sem regravar o PDF: o arquivo não está na numeração do layout.
             reordenacao = _reordenacao(document)
             if isinstance(reordenacao, dict) and reordenacao.get("alterada") and not reordenacao.get("arquivo_reordenado"):

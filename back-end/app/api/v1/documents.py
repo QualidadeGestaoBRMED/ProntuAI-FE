@@ -25,7 +25,7 @@ from app.models.document import (
 from app.core.logging import set_audit_context
 from app.core.config import settings
 from app.core import metrics
-from app.services import drive_service, reordenacao_paginas
+from app.services import arquivo_documento, drive_service, edicao_paginas, reordenacao_paginas
 from app.services.review_timing import sanitizar_review_timing
 from app.services.conduta import fila_aprovacao as fila_conduta
 from app.services.conduta import alteracao as alteracao_medico
@@ -840,13 +840,29 @@ def envios_do_colaborador(document_id: str, current_user: User = Depends(require
     }
 
 
-def _pdf_reordenado_na_leitura(document: Document, caminho: str) -> bytes | None:
+_PAGINAS_EDITADAS = (
+    "As páginas deste documento foram editadas depois que você o abriu. Abra-o de novo antes de decidir."
+)
+
+
+def _pdf_montado_na_leitura(document: Document, caminho: str) -> bytes | None:
     """
-    O PDF na ordem do OCR, quando o envio não conseguiu regravar o arquivo
-    (`v1_brmed._reordenar_arquivo_guardado`). None no caso comum: o arquivo em
-    disco já está na ordem certa.
+    O PDF como o revisor o editou (STC-1411), ou na ordem do OCR quando o envio
+    não conseguiu regravar o arquivo (`v1_brmed._reordenar_arquivo_guardado`).
+    None no caso comum: o arquivo em disco já é o que se mostra.
     """
     payload = document.result_payload if isinstance(document.result_payload, dict) else {}
+    if edicao_paginas.ordem_no_arquivo(payload):
+        # Sem o plano B abaixo: o arquivo guardado mostraria as páginas excluídas, com outra numeração.
+        try:
+            with open(caminho, "rb") as arquivo:
+                return edicao_paginas.pdf_editado(payload, arquivo.read())
+        except Exception as erro:
+            logger.error("[DOCUMENTS] Falha ao montar o PDF editado doc_id=%s: %s", document.id, type(erro).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Não foi possível montar o PDF com as páginas editadas.",
+            )
     reordenacao = payload.get("reordenacao_paginas")
     if not isinstance(reordenacao, dict) or not reordenacao.get("reordenar_na_leitura"):
         return None
@@ -882,60 +898,8 @@ async def view_document(document_id: str, current_user: User = Depends(require_d
                     detail="Você não tem permissão para acessar este documento"
                 )
 
-        base_dir = os.path.abspath(settings.DOCUMENT_STORAGE_DIR)
-        base_dir_prefix = base_dir + os.sep
-        candidate_paths: list[str] = []
         file_path = getattr(document, "file_path", None)
-
-        def add_candidate(path: str | None) -> None:
-            if not path:
-                return
-            if path not in candidate_paths:
-                candidate_paths.append(path)
-
-        def safe_filename(filename: str | None) -> str:
-            base = os.path.basename(filename or "documento")
-            safe = re.sub(r"[^A-Za-z0-9._-]", "_", base)
-            return safe or "documento"
-
-        add_candidate(file_path)
-        # Se vier path relativo, resolve dentro do diretório de uploads
-        if file_path and not os.path.isabs(file_path):
-            add_candidate(os.path.join(base_dir, file_path))
-        # Fallback para paths absolutos antigos: tenta basename no diretório atual
-        if file_path:
-            add_candidate(os.path.join(base_dir, os.path.basename(file_path)))
-
-        # Fallback por NOME do arquivo, só para registros antigos sem file_path
-        # persistido. O `if not file_path` não é detalhe: o casamento por sufixo
-        # abaixo aceita qualquer "<prefixo>_<nome_sanitizado>", e nomes originais
-        # repetem muito neste domínio (exame.pdf, resultado.pdf). Com file_path
-        # gravado e o arquivo ausente — o que passou a ser comum depois do
-        # arquivamento no Drive — este fallback encontraria o arquivo de OUTRO
-        # paciente com o mesmo nome original e o serviria como se fosse deste
-        # documento; pior, o update logo abaixo gravaria esse caminho errado no
-        # file_path, tornando a troca permanente. Quando há file_path, arquivo
-        # ausente tem de virar 404/410, nunca o PDF de outra pessoa.
-        if not file_path:
-            original_safe_name = safe_filename(document.filename)
-            add_candidate(os.path.join(base_dir, original_safe_name))
-            try:
-                for entry in os.scandir(base_dir):
-                    if not entry.is_file():
-                        continue
-                    if entry.name == original_safe_name or entry.name.endswith(f"_{original_safe_name}"):
-                        add_candidate(entry.path)
-            except FileNotFoundError:
-                pass
-
-        resolved_path: str | None = None
-        for candidate in candidate_paths:
-            abs_candidate = os.path.abspath(candidate)
-            if not abs_candidate.startswith(base_dir_prefix):
-                continue
-            if os.path.exists(abs_candidate):
-                resolved_path = abs_candidate
-                break
+        resolved_path = arquivo_documento.localizar(document)
 
         if not resolved_path:
             # Arquivado pela política de retenção e sumiço por defeito exigem
@@ -982,7 +946,7 @@ async def view_document(document_id: str, current_user: User = Depends(require_d
 
         display_filename = unicodedata.normalize("NFC", document.filename or "documento")
         media_type, _ = mimetypes.guess_type(display_filename)
-        reordenado = await asyncio.to_thread(_pdf_reordenado_na_leitura, document, resolved_path)
+        reordenado = await asyncio.to_thread(_pdf_montado_na_leitura, document, resolved_path)
         if reordenado is not None:
             response = Response(reordenado, media_type="application/pdf")
         else:
@@ -1025,6 +989,17 @@ async def update_document(
         document = user_db.get_document_by_id(document_id)
         if not document:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Documento não encontrado")
+
+        # O PDF foi editado (STC-1411) depois de esta tela abrir: a decisão seria sobre páginas que já não são essas, e o
+        # payload dela apagaria a análise nova. Decisão sem payload não diz que versão viu: vale como a de antes de
+        # qualquer edição.
+        versao_das_paginas = edicao_paginas.versao(document.result_payload)
+        if isinstance(payload.result_payload, dict) or payload.validation_status:
+            if edicao_paginas.versao(payload.result_payload) != versao_das_paginas:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_PAGINAS_EDITADAS)
+        # A ordem das páginas só muda pela rota de edição, que registra quem mudou.
+        if isinstance(payload.result_payload, dict):
+            payload.result_payload.pop("edicao_paginas", None)
 
         approval_reason = payload.approval_reason
         rejection_reason = payload.rejection_reason
@@ -1143,6 +1118,7 @@ async def update_document(
                 rejection_codes=rejection_codes,
                 encaminhar_medico=encaminhar_medico,
                 observacao_encaminhamento=observacao_encaminhamento,
+                versao_das_paginas=versao_das_paginas,
             )
         except TypeError:
             # Compatibilidade com implementações antigas do backend de persistência.
@@ -1158,6 +1134,9 @@ async def update_document(
                 approval_reason=approval_reason,
                 rejection_reason=rejection_reason,
             )
+        # Uma edição entrou entre a leitura lá de cima e a gravação: nada foi gravado.
+        if updated is None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_PAGINAS_EDITADAS)
         # Métrica de qualidade: uma decisão humana por documento revisado —
         # inclusive quando o revisor concorda com a IA e o status não muda.
         if e_decisao:

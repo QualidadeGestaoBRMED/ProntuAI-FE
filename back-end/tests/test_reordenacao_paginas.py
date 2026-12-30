@@ -144,6 +144,10 @@ def test_pdf_que_nao_abre_levanta_erro_para_o_ocr_seguir_na_ordem_original():
     (["Fulano de Tal - Exm: ex12345", "Deitado 25mm/s", "V1", "D1", "V2", "AVR", "V3", "AVL"], "eletrocardiograma"),
     (["FULANO (M) 30 anos", "Realização: 01/12/2026 - Arquivo: 12345_1", "50 µV", "Informe o nome do médico"],
      "eletroencefalograma"),
+    # O rodapé do questionário cita o EEG, mas a página não é o exame; a do exame continua sendo.
+    (["BR MED", "QUESTIONÁRIO PARA IDENTIFICAÇÃO DE INDIVÍDUOS COM EPILEPSIA (OMS)", *["Você tem ou teve crises?"] * 12,
+      "Obs.: em caso de resposta positiva, deve realizar EEG (Eletroencefalograma)."], "questionario_epilepsia"),
+    (["ELETROENCEFALOGRAMA", "Atividade de base organizada", "Sem sinais de epilepsia"], "eletroencefalograma"),
     (["GABINETE DE RADIOLOGIA DR. EXEMPLO", "Paciente: Fulano", "Campos pulmonares sem alteração"], "imagem"),
     # "FICHA MÉDICA" como cabeçalho de outro exame; e a ficha de verdade, que cita os exames.
     (["PREVENIR", "FICHA MÉDICA", "NOME Fulano", "Teste Ishihara/Daltonismo -", "Olho Esquerdo: Acuidade visual"],
@@ -344,16 +348,25 @@ def _documento(reordenacao):
 
 def test_view_reordena_na_leitura_so_quando_a_gravacao_falhou(tmp_path):
     import importlib
+    from types import SimpleNamespace
 
     documents = importlib.import_module("app.api.v1.documents")
     arquivo = tmp_path / "exame.pdf"
     arquivo.write_bytes(_pdf(3))
 
     pendente = _documento({"alterada": True, "ordem": [3, 1, 2], "reordenar_na_leitura": True})
-    assert _paginas_do_pdf(documents._pdf_reordenado_na_leitura(pendente, str(arquivo))) == [3, 1, 2]
+    assert _paginas_do_pdf(documents._pdf_montado_na_leitura(pendente, str(arquivo))) == [3, 1, 2]
     regravado = _documento({"alterada": True, "ordem": [3, 1, 2], "arquivo_reordenado": True})
-    assert documents._pdf_reordenado_na_leitura(regravado, str(arquivo)) is None
-    assert documents._pdf_reordenado_na_leitura(_documento(None), str(arquivo)) is None
+    assert documents._pdf_montado_na_leitura(regravado, str(arquivo)) is None
+    assert documents._pdf_montado_na_leitura(_documento(None), str(arquivo)) is None
+
+    # A edição do revisor (STC-1411) vale sobre o arquivo guardado, que não muda.
+    editado = SimpleNamespace(id="doc", result_payload={
+        "reordenacao_paginas": {"alterada": True, "ordem": [3, 1], "arquivo_reordenado": True},
+        "edicao_paginas": {"versao": 1, "paginas_excluidas": 1, "ordem": [3, 1]},
+    })
+    assert _paginas_do_pdf(documents._pdf_montado_na_leitura(editado, str(arquivo))) == [3, 1]
+    assert _paginas_do_pdf(arquivo.read_bytes()) == [1, 2, 3]
 
 
 # ── Reenvio do mesmo arquivo: a ordem da regra atual sobre a leitura anterior ──

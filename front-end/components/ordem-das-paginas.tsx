@@ -14,7 +14,7 @@ import type { ReordenacaoPaginas } from "@/types/process"
  * ordem nova; "Como chegou" só mostra as mesmas páginas na ordem original.
  */
 
-const ROTULO_TIPO: Record<string, string> = {
+export const ROTULO_TIPO: Record<string, string> = {
   aso: "ASO",
   ficha_clinica: "Ficha clínica",
   audiometria: "Audiometria",
@@ -22,6 +22,7 @@ const ROTULO_TIPO: Record<string, string> = {
   espirometria: "Espirometria",
   eletrocardiograma: "ECG",
   eletroencefalograma: "EEG",
+  questionario_epilepsia: "Questionário de epilepsia",
   imagem: "Imagem",
   laboratorio: "Laboratório",
   toxicologico: "Toxicológico",
@@ -32,11 +33,19 @@ const ROTULO_TIPO: Record<string, string> = {
   voucher: "Voucher",
 }
 
-const LARGURA_MINIATURA = 132
+export const LARGURA_MINIATURA = 132
 
 type Cartao = { novaPosicao: number; original: number; tipo: string }
 
-function Miniatura({ documento, numero }: { documento: PDFDocumentProxy; numero: number }) {
+export function Miniatura({
+  documento,
+  numero,
+  largura = LARGURA_MINIATURA,
+}: {
+  documento: PDFDocumentProxy
+  numero: number
+  largura?: number
+}) {
   const canvas = useRef<HTMLCanvasElement>(null)
   useEffect(() => {
     const c = canvas.current
@@ -48,7 +57,7 @@ function Miniatura({ documento, numero }: { documento: PDFDocumentProxy; numero:
       .then((pagina) => {
         if (!ativo) return
         const densidade = Math.min(window.devicePixelRatio || 1, 2)
-        const escala = LARGURA_MINIATURA / pagina.getViewport({ scale: 1 }).width
+        const escala = largura / pagina.getViewport({ scale: 1 }).width
         const vp = pagina.getViewport({ scale: escala * densidade })
         c.width = Math.floor(vp.width)
         c.height = Math.floor(vp.height)
@@ -64,8 +73,8 @@ function Miniatura({ documento, numero }: { documento: PDFDocumentProxy; numero:
       ativo = false
       tarefa?.cancel()
     }
-  }, [documento, numero])
-  return <canvas ref={canvas} className="block w-full bg-white" style={{ width: LARGURA_MINIATURA }} />
+  }, [documento, numero, largura])
+  return <canvas ref={canvas} className="block w-full bg-white" style={{ width: largura }} />
 }
 
 /** Aparece nas duas abas: é na do documento que o clique no exame cairia na página errada. */
@@ -79,19 +88,10 @@ export function AvisoOrdemNaoAplicada({ reordenacao }: { reordenacao?: Reordenac
   )
 }
 
-export function OrdemDasPaginas({
-  arquivo,
-  reordenacao,
-  onAbrirPagina,
-}: {
-  arquivo: Blob | null
-  reordenacao: ReordenacaoPaginas
-  /** Abre o documento na página (numeração do arquivo guardado, a nova). */
-  onAbrirPagina?: (pagina: number) => void
-}) {
+/** O PDF aberto no pdf.js para as miniaturas. `documento` nulo e `falhou` falso = carregando. */
+export function usePdfDasMiniaturas(arquivo: Blob | null): { documento: PDFDocumentProxy | null; falhou: boolean } {
   const [documento, setDocumento] = useState<PDFDocumentProxy | null>(null)
   const [falhou, setFalhou] = useState(false)
-  const [comoChegou, setComoChegou] = useState(false)
 
   useEffect(() => {
     if (!arquivo) return
@@ -118,6 +118,21 @@ export function OrdemDasPaginas({
       void tarefa?.destroy()
     }
   }, [arquivo])
+  return { documento, falhou }
+}
+
+export function OrdemDasPaginas({
+  arquivo,
+  reordenacao,
+  onAbrirPagina,
+}: {
+  arquivo: Blob | null
+  reordenacao: ReordenacaoPaginas
+  /** Abre o documento na página (numeração do arquivo guardado, a nova). */
+  onAbrirPagina?: (pagina: number) => void
+}) {
+  const { documento, falhou } = usePdfDasMiniaturas(arquivo)
+  const [comoChegou, setComoChegou] = useState(false)
 
   const cartoes: Cartao[] = reordenacao.ordem.map((original, i) => ({
     novaPosicao: i + 1,

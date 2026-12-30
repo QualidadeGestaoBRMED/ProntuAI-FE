@@ -54,7 +54,10 @@ export const API_ENDPOINTS = {
   DOCUMENTS: `${API_PROXY_BASE}/v1/documents`,
   DOCUMENTS_PAGED: `${API_PROXY_BASE}/v1/documents/paged`,
   DOCUMENTS_REVISOES: `${API_PROXY_BASE}/v1/documents/revisoes`,
-  DOCUMENT_VIEW: (id: string) => `${API_PROXY_BASE}/v1/documents/${id}/view`,
+  // `edicao`: a versão das páginas (STC-1411). Muda a URL a cada edição, para o navegador não mostrar o PDF de antes.
+  DOCUMENT_VIEW: (id: string, edicao = 0) =>
+    `${API_PROXY_BASE}/v1/documents/${id}/view${edicao ? `?edicao=${edicao}` : ""}`,
+  DOCUMENT_PAGINAS: (id: string) => `${API_PROXY_BASE}/v1/documents/${id}/paginas`,
   // Parecer do revisor sobre o acerto da IA (GET devolve null se nunca avaliado).
   DOCUMENT_FEEDBACK: (id: string) => `${API_PROXY_BASE}/v1/documents/${id}/feedback`,
   DOCUMENT_COMPLEMENTO: (id: string) => `${API_PROXY_BASE}/v1/documents/${id}/complemento`,

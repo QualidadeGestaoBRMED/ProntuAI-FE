@@ -58,6 +58,7 @@ from app.core.db.models import (
     DocumentFeedbackModel,
     CredenciadoAbordagemModel,
     FaixaNormalidadeModel,
+    DocumentoEdicaoPaginasModel,
     DocumentoLayoutModel,
     CondutaSugestaoModel,
     CondutaCalculoModel,
@@ -2689,18 +2690,31 @@ class PostgresUserDatabase:
         review_timing: Optional[dict] = None,
         rejection_codes: Optional[List[dict]] = None,
         encaminhar_medico: Optional[bool] = None,
-        observacao_encaminhamento: Optional[str] = None
-    ) -> Document:
+        observacao_encaminhamento: Optional[str] = None,
+        versao_das_paginas: Optional[int] = None,
+    ) -> Optional[Document]:
         """Atualiza documento.
 
         `review_timing` são os incrementos já sanitizados de
         `app/services/review_timing.py` — nunca o payload cru do cliente.
+
+        `versao_das_paginas` é a edição do PDF (STC-1411) que a decisão viu. Com ela, a linha fica travada até gravar,
+        e devolve None, sem gravar nada, se outra edição entrou nesse meio-tempo.
         """
         session = self._get_session()
         try:
-            doc_model = session.query(DocumentModel).filter(DocumentModel.id == document_id).first()
+            consulta = session.query(DocumentModel).filter(DocumentModel.id == document_id)
+            if versao_das_paginas is not None:
+                consulta = consulta.with_for_update()
+            doc_model = consulta.first()
             if not doc_model:
                 raise ValueError(f"Document {document_id} not found")
+            if versao_das_paginas is not None:
+                gravado = json.loads(doc_model.result_payload or "{}")
+                edicao = gravado.get("edicao_paginas") if isinstance(gravado, dict) else None
+                if int((edicao or {}).get("versao") or 0) != versao_das_paginas:
+                    session.rollback()
+                    return None
 
             # Atualiza campos
             if validation_status is not None:
@@ -2722,7 +2736,6 @@ class PostgresUserDatabase:
             if uploaded_by_user_email is not None:
                 doc_model.uploaded_by_user_email = uploaded_by_user_email
             if result_payload is not None:
-                import json
                 doc_model.result_payload = json.dumps(result_payload, ensure_ascii=False)
                 compact_payload = self._compact_payload_for_storage(result_payload)
                 doc_model.result_payload_compact = json.dumps(compact_payload, ensure_ascii=False) if compact_payload is not None else None
@@ -2888,6 +2901,74 @@ class PostgresUserDatabase:
         try:
             model = session.get(DocumentoLayoutModel, document_id)
             return model.layout if model else None
+        finally:
+            session.close()
+
+    # ------------------------------------------------------------------
+    # Edição de páginas na Checagem (ver app/services/edicao_paginas.py)
+    # ------------------------------------------------------------------
+
+    def edicoes_paginas(self, document_id: str) -> List[dict]:
+        """O log de edições de páginas do documento, da mais nova para a mais antiga."""
+        session = self._get_session()
+        try:
+            linhas = (
+                session.query(DocumentoEdicaoPaginasModel)
+                .filter(DocumentoEdicaoPaginasModel.document_id == document_id)
+                .order_by(DocumentoEdicaoPaginasModel.versao.desc())
+                .all()
+            )
+            return [
+                {c.name: getattr(m, c.name) for c in DocumentoEdicaoPaginasModel.__table__.columns if c.name != "document_id"}
+                for m in linhas
+            ]
+        finally:
+            session.close()
+
+    def gravar_edicao_paginas(
+        self,
+        document_id: str,
+        *,
+        lido_em: Optional[datetime],
+        ocr_markdown: str,
+        result_payload: dict,
+        validation_status: str,
+        exams_ocr: List[str],
+        layout: Optional[dict],
+        edicao: dict,
+    ) -> Optional[Document]:
+        """
+        Grava o documento editado e a linha do log na mesma transação: ou muda tudo (texto, posições, análise
+        e log), ou nada. `lido_em` é o `updated_at` com que o documento foi lido; mudou desde então (outra edição, a
+        decisão de um revisor), não grava e devolve None.
+        """
+        confianca = result_payload.get("confidence_details") or {}
+        session = self._get_session()
+        try:
+            m = session.query(DocumentModel).filter(DocumentModel.id == document_id).with_for_update().first()
+            if m is None or m.updated_at != (lido_em.replace(tzinfo=None) if lido_em else None):
+                session.rollback()
+                return None
+            m.ocr_markdown = ocr_markdown
+            m.result_payload = json.dumps(result_payload, ensure_ascii=False)
+            m.result_payload_compact = json.dumps(self._compact_payload_for_storage(result_payload), ensure_ascii=False)
+            m.validation_status = validation_status
+            m.exams_ocr = exams_ocr
+            m.exams_found = exams_ocr
+            m.confidence_score = result_payload.get("confidence_score")
+            m.quality_score = confianca.get("quality_score")
+            m.mandatory_coverage = confianca.get("mandatory_coverage")
+            m.updated_at = datetime.utcnow()
+            posicoes = session.get(DocumentoLayoutModel, document_id)
+            if posicoes is not None and layout is not None:
+                posicoes.layout = layout
+            session.add(DocumentoEdicaoPaginasModel(document_id=document_id, editado_em=m.updated_at, **edicao))
+            session.commit()
+            session.refresh(m)
+            return self._model_to_document(m)
+        except Exception:
+            session.rollback()
+            raise
         finally:
             session.close()
 

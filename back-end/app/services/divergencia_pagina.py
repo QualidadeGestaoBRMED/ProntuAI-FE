@@ -243,7 +243,8 @@ def _folhas_de_continuacao(
     ultima = max(por_pagina, default=0)
     ordem = (reordenacao or {}).get("ordem") or []
     tipos_originais = (reordenacao or {}).get("tipos") or []
-    if len(ordem) == len(tipos_originais) and len(ordem) >= ultima:
+    # Com página excluída pelo revisor (STC-1411), `ordem` fica menor que `tipos`.
+    if ordem and max(ordem) <= len(tipos_originais) and len(ordem) >= ultima:
         tipos = [tipos_originais[original - 1] for original in ordem]
     else:
         ordem = list(range(1, ultima + 1))

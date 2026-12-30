@@ -75,6 +75,19 @@ class UserDatabaseProtocol(Protocol):
     ) -> int: ...
     def save_document_layout(self, document_id: str, layout: dict) -> None: ...
     def get_document_layout(self, document_id: str) -> Optional[dict]: ...
+    def edicoes_paginas(self, document_id: str) -> List[dict]: ...
+    def gravar_edicao_paginas(
+        self,
+        document_id: str,
+        *,
+        lido_em: Optional[datetime],
+        ocr_markdown: str,
+        result_payload: dict,
+        validation_status: str,
+        exams_ocr: List[str],
+        layout: Optional[dict],
+        edicao: dict,
+    ) -> Optional[Document]: ...
     def correcoes_normalidade(self, document_id: str) -> dict[str, dict]: ...
     def gravar_correcao_normalidade(self, document_id: str, parametro: str, campos: dict,
                                     valor_lido: Optional[str], user_id: Optional[str],

@@ -164,7 +164,7 @@ def test_resultado_e_so_informativo():
     explode — medido: 70% dos exames exigidos."""
     import inspect
     from app.services import workflow_service as ws
-    fonte = inspect.getsource(ws._processar_documento_completo_impl)
+    fonte = inspect.getsource(ws.detalhar_analise)
     assert "_exames_sem_laudo" in fonte, "o detector deve rodar"
     # a única atribuição permitida é no dicionário de detalhes da confiança
     usos = [l.strip() for l in fonte.splitlines() if "sem_laudo" in l]

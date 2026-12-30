@@ -28,7 +28,8 @@ from app.core.auth import require_roles
 from app.core.database import user_db
 from app.models.localizacao import DivergenciasDocumento, LocalizacoesDocumento, TextoDocumento
 from app.models.user import User, UserRole
-from app.services import divergencia_pagina, identidade_laudo, layout_ocr, normalidade_exames, workflow_service
+from app.services import divergencia_pagina, identidade_laudo, layout_ocr, workflow_service
+from app.services.localizacao_exames import localizar_exames
 
 logger = logging.getLogger(__name__)
 
@@ -96,49 +97,6 @@ def _localizar_campos(
     return campos
 
 
-def _nomes_do_resultado(exame: str) -> set[str]:
-    """Os nomes com que o laudo imprime o resultado do exame de um parâmetro só, como a leitura de valores os procura:
-    o laudo de TRIGLICERÍDEOS se chama "TRIGLICÉRIDES", e o clique caía só na lista do ASO (15/12/2026)."""
-    chaves = normalidade_exames.parametros_do_exame(exame)
-    if len(chaves) != 1:
-        return set()
-    return {workflow_service._normalizar_busca(nome) for nome in normalidade_exames.PARAMETROS[chaves[0]].nomes}
-
-
-def _localizar_exames(
-    linhas: list[layout_ocr.LinhaPosicionada],
-    payload: dict,
-) -> tuple[list[dict], set[int]]:
-    """Onde cada exame da tabela de comparação aparece, na ordem da tela, e as
-    páginas de lista (ASO, voucher)."""
-    detalhes = (payload.get("analysis_details") or {}).get("match_confidence") or []
-    lido_no_ocr = {d.get("exame"): d.get("ocr_match") for d in detalhes if isinstance(d, dict)}
-
-    normalizadas = layout_ocr.normalizar_linhas(linhas, workflow_service._normalizar_busca)
-    termos = {}
-    for item in payload.get("tabela_comparacao") or []:
-        exame = item.get("exame") if isinstance(item, dict) else None
-        if exame and exame not in termos:
-            termos[exame] = workflow_service.termos_do_exame(exame, lido_no_ocr.get(exame)) | _nomes_do_resultado(exame)
-    paginas_lista = layout_ocr.paginas_de_lista(linhas, normalizadas, termos.values())
-    titulos = {exame: layout_ocr.titulos_do_exame(workflow_service._normalizar_busca(exame)) for exame in termos}
-    linhas_lista = layout_ocr.linhas_de_lista(normalizadas, [(termos[e], titulos[e]) for e in termos])
-    exames = []
-    for exame, termos_do_exame in termos.items():
-        ocorrencias = layout_ocr.localizar_termos(
-            linhas,
-            normalizadas,
-            termos_do_exame,
-            paginas_lista,
-            titulos[exame],
-            layout_ocr.titulos_principais_do_exame(workflow_service._normalizar_busca(exame)),
-            linhas_lista,
-        )
-        if ocorrencias:
-            exames.append({"exame": exame, "ocorrencias": ocorrencias})
-    return exames, paginas_lista
-
-
 def _inicios_de_laudo(
     linhas: list[layout_ocr.LinhaPosicionada],
     payload: dict,
@@ -146,7 +104,7 @@ def _inicios_de_laudo(
     """A página em que começa o laudo de cada exame da tabela — a primeira
     ocorrência dele fora das páginas de lista, que `localizar_termos` já põe na
     frente —, com a caixa da linha que o identifica; e as páginas de lista."""
-    exames, paginas_lista = _localizar_exames(linhas, payload)
+    exames, paginas_lista = localizar_exames(linhas, payload)
     inicios: dict[int, dict] = {}
     for exame in exames:
         laudo = next((o for o in exame["ocorrencias"] if o["pagina"] not in paginas_lista), None)
@@ -171,7 +129,7 @@ def localizacoes_do_documento(
             return LocalizacoesDocumento(disponivel=False)
 
         payload = document.result_payload if isinstance(document.result_payload, dict) else {}
-        exames, _paginas_lista = _localizar_exames(linhas, payload)
+        exames, _paginas_lista = localizar_exames(linhas, payload)
         cpf_paciente = payload.get("cpf_processado") or document.cpf
         campos = _localizar_campos(
             linhas,

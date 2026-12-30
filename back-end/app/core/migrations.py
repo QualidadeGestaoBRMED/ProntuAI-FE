@@ -367,6 +367,16 @@ def check_if_migration_needed() -> tuple[bool, list[str]]:
             logger.warning("⚠️  Migration 033 necessária: índice idx_notifications_user_created não existe")
             migrations_needed.append("033_indices_notificacoes_busca_cpf.sql")
 
+        # Verificar migration 039: log da edição de páginas na Checagem (STC-1411, 29/12/2026).
+        cursor.execute("""
+            SELECT table_name
+            FROM information_schema.tables
+            WHERE table_name='documento_edicoes_paginas'
+        """)
+        if not cursor.fetchone():
+            logger.warning("⚠️  Migration 039 necessária: tabela documento_edicoes_paginas não existe")
+            migrations_needed.append("039_add_documento_edicoes_paginas.sql")
+
         cursor.close()
         conn.close()
 

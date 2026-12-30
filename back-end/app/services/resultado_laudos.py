@@ -16,7 +16,7 @@ intervalos do ECG, Snellen por olho, METs...). Esses valores são informativos: 
 Não há correção pelo revisor aqui (a rota de correções só aceita parâmetro de laboratório).
 
 A conclusão leva ao PDF como o valor do laboratório: a partir do início do laudo do exame (o mesmo do clique na
-linha, `localizacao._localizar_exames`), a linha que diz o que a conclusão diz (`_conclusao_no_pdf`); sem ela, o
+linha, `localizacao_exames.localizar_exames`), a linha que diz o que a conclusão diz (`_conclusao_no_pdf`); sem ela, o
 próprio início do laudo. No normal, a frase achada é o valor ("Limiares auditivos dentro dos padrões da
 normalidade"); no alterado, o valor segue o achado e a frase vai no `detalhe` ("No laudo: ...").
 
@@ -641,7 +641,7 @@ def avaliar(markdown: str, exames: Iterable[str], exames_ocr: Optional[list[str]
             paginas_lista: Optional[set[int]] = None) -> list[dict[str, Any]]:
     """Um item por exame de laudo em `exames` (os encontrados da Comparação Detalhada ou, sem ela, os do PDF), na
     ordem deles. Cada exame de laudo aparece uma vez, no primeiro nome que o traz. `ocorrencias`: onde cada exame
-    aparece no PDF, como o clique na linha (`localizacao._localizar_exames`), e as páginas de lista; sem elas, a
+    aparece no PDF, como o clique na linha (`localizacao_exames.localizar_exames`), e as páginas de lista; sem elas, a
     conclusão não leva ao PDF."""
     alvos: list[tuple[str, str]] = []
     vistos: set[str] = set()

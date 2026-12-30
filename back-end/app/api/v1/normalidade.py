@@ -122,10 +122,10 @@ def _laudos(document, document_id: str, markdown: str, tabela: list, exames_ocr:
     # Onde está o laudo de cada exame: o mesmo do clique na linha, para a conclusão levar ao PDF.
     ocorrencias, paginas_lista = {}, set()
     if linhas and tabela:
-        from app.api.v1.localizacao import _localizar_exames
+        from app.services.localizacao_exames import localizar_exames
 
         try:
-            exames_pdf, paginas_lista = _localizar_exames(linhas, payload)
+            exames_pdf, paginas_lista = localizar_exames(linhas, payload)
             ocorrencias = {e["exame"]: e["ocorrencias"] for e in exames_pdf}
         except Exception as e:
             logger.warning(f"[NORMALIDADE] Laudos sem posição no documento {document_id}: {type(e).__name__}")
