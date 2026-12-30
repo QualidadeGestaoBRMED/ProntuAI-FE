@@ -1,8 +1,18 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as PointerDown, type ReactNode } from "react"
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist"
-import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronUpIcon, Loader2Icon, SearchIcon, XIcon } from "lucide-react"
+import {
+  ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  ChevronUpIcon,
+  Loader2Icon,
+  MinusIcon,
+  PlusIcon,
+  SearchIcon,
+  XIcon,
+} from "lucide-react"
 
 import { Caixa, LinhaTexto, Localizacao } from "@/types/localizacao"
 
@@ -51,6 +61,14 @@ const FOLGA_X = 2
 const FOLGA_Y = 1
 // Acima disso a busca para de listar: termo curto demais casa o documento todo.
 const MAX_RESULTADOS = 500
+
+// Zoom sobre a largura do quadro: 1 = a página ocupa a largura toda. Os botões andam por estes passos; o Ctrl + rolar
+// passa por qualquer valor entre o primeiro e o último.
+const PASSOS_ZOOM = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4]
+const ZOOM_MIN = PASSOS_ZOOM[0]
+const ZOOM_MAX = PASSOS_ZOOM[PASSOS_ZOOM.length - 1]
+// Teto de pixels de cada página desenhada (4 bytes por pixel): no zoom máximo, a página inteira passaria de 100 MB.
+const MAX_PIXELS_PAGINA = 16_000_000
 
 // ---------------------------------------------------------------------------
 // Busca no texto
@@ -115,6 +133,8 @@ async function textoDoPdf(documento: PDFDocumentProxy): Promise<LinhaTexto[]> {
 }
 
 type Resultado = { pagina: number; caixa: Caixa }
+/** O ponto da página (frações) que fica parado sob o ponto do quadro (px) quando o zoom muda. */
+type Ancora = { pagina: number; fx: number; fy: number; x: number; y: number }
 type EstadoTexto = "ocioso" | "carregando" | "pronto" | "indisponivel"
 
 // ---------------------------------------------------------------------------
@@ -140,6 +160,9 @@ type EstadoTexto = "ocioso" | "carregando" | "pronto" | "indisponivel"
  * pdf.js buscaria a URL com `fetch`, e o CSP de `connect-src` não libera `blob:`.
  * A URL fica para o fallback: se o pdf.js falhar (arquivo que não é PDF, PDF
  * corrompido), cai no `<iframe>` de antes — sem destaque, mas com o documento.
+ *
+ * Zoom pelos botões do canto ou por Ctrl + rolar sobre o documento, mantendo no lugar o ponto que se está lendo. Com a
+ * página maior que o quadro, arrastar com o mouse passeia por ela.
  *
  * Só desenha as páginas perto da área visível e solta o canvas das que saem
  * dela: um prontuário escaneado de 20 páginas desenhado inteiro passaria de
@@ -169,6 +192,8 @@ export function VisualizadorPdf({
   const [paginas, setPaginas] = useState<Tamanho[]>([])
   const [largura, setLargura] = useState(0)
   const [falhou, setFalhou] = useState(false)
+  const [zoom, setZoom] = useState(1)
+  const ancora = useRef<Ancora | null>(null)
 
   const campoBusca = useRef<HTMLInputElement>(null)
   const carregarTextoRef = useRef(carregarTexto)
@@ -189,6 +214,7 @@ export function VisualizadorPdf({
     setDocumento(null)
     setPaginas([])
     setFalhou(false)
+    setZoom(1)
     setBusca("")
     setBuscaAberta(false)
     setEstadoTexto("ocioso")
@@ -234,23 +260,101 @@ export function VisualizadorPdf({
     return () => observador.disconnect()
   }, [raiz])
 
-  // Uma escala para todas as páginas: a mais larga ocupa a largura toda.
-  const escala = useMemo(() => {
+  // Uma escala para todas as páginas: sem zoom, a mais larga ocupa a largura toda.
+  const escalaBase = useMemo(() => {
     const maisLarga = Math.max(0, ...paginas.map((p) => p.largura))
     return maisLarga && largura ? largura / maisLarga : 0
   }, [paginas, largura])
+  const escala = escalaBase * zoom
 
-  // Leva o ponto `y` (fração da página) ao terço de cima da área visível. Salto
+  /** Muda o zoom sem tirar do lugar o ponto (x, y) do quadro; sem ponto, o meio do quadro. */
+  const mudarZoom = useCallback(
+    (novo: (atual: number) => number, x?: number, y?: number) => {
+      if (!raiz) return
+      const px = x ?? raiz.clientWidth / 2
+      const py = y ?? raiz.clientHeight / 2
+      const topo = raiz.scrollTop + py
+      const folhas = [...raiz.querySelectorAll<HTMLElement>("[data-pagina]")]
+      const folha = folhas.find((f) => f.offsetTop + f.offsetHeight >= topo) ?? folhas[folhas.length - 1]
+      if (folha) {
+        ancora.current = {
+          pagina: Number(folha.dataset.pagina),
+          fx: (raiz.scrollLeft + px - folha.offsetLeft) / folha.offsetWidth,
+          fy: (topo - folha.offsetTop) / folha.offsetHeight,
+          x: px,
+          y: py,
+        }
+      }
+      setZoom((atual) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, novo(atual))))
+    },
+    [raiz],
+  )
+
+  // Antes de pintar: a página já no tamanho novo, com o ponto lido no mesmo lugar.
+  useLayoutEffect(() => {
+    const a = ancora.current
+    ancora.current = null
+    const folha = a && raiz?.querySelector<HTMLElement>(`[data-pagina="${a.pagina}"]`)
+    if (!a || !raiz || !folha) return
+    raiz.scrollTo({
+      left: folha.offsetLeft + a.fx * folha.offsetWidth - a.x,
+      top: folha.offsetTop + a.fy * folha.offsetHeight - a.y,
+      behavior: "instant",
+    })
+  }, [escala, raiz])
+
+  // Ctrl + rolar (ou a pinça do touchpad) dá zoom no documento, e não no navegador. O `onWheel` do React é passivo e
+  // não deixa cancelar o zoom do navegador.
+  useEffect(() => {
+    if (!raiz) return
+    const aoRolar = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return
+      e.preventDefault()
+      const passo = e.deltaMode === WheelEvent.DOM_DELTA_LINE ? e.deltaY * 33 : e.deltaY
+      const caixa = raiz.getBoundingClientRect()
+      mudarZoom((z) => z * Math.exp(-passo / 500), e.clientX - caixa.left, e.clientY - caixa.top)
+    }
+    raiz.addEventListener("wheel", aoRolar, { passive: false })
+    return () => raiz.removeEventListener("wheel", aoRolar)
+  }, [raiz, mudarZoom])
+
+  const ampliado = zoom > 1.001
+  const aoArrastar = (inicio: PointerDown<HTMLDivElement>) => {
+    if (!raiz || !ampliado || inicio.pointerType !== "mouse" || inicio.button !== 0) return
+    // O clique na barra de rolagem também chega aqui: ele é do navegador.
+    const caixa = raiz.getBoundingClientRect()
+    if (inicio.clientX - caixa.left >= raiz.clientWidth || inicio.clientY - caixa.top >= raiz.clientHeight) return
+    inicio.preventDefault()
+    const { scrollLeft, scrollTop } = raiz
+    raiz.setPointerCapture(inicio.pointerId)
+    const mover = (e: PointerEvent) =>
+      raiz.scrollTo({
+        left: scrollLeft - (e.clientX - inicio.clientX),
+        top: scrollTop - (e.clientY - inicio.clientY),
+        behavior: "instant",
+      })
+    const soltar = () => {
+      raiz.removeEventListener("pointermove", mover)
+      raiz.removeEventListener("lostpointercapture", soltar)
+    }
+    raiz.addEventListener("pointermove", mover)
+    raiz.addEventListener("lostpointercapture", soltar)
+  }
+
+  // Leva o ponto `y` (fração da página) ao terço de cima da área visível e, com zoom, a `caixa` ao meio. Salto
   // longo vai direto — rolar suave por várias páginas desenharia cada uma delas
   // no caminho e atrasaria a que importa.
   const rolarAte = useCallback(
-    (numero: number, y: number) => {
+    (numero: number, y: number, caixa?: Caixa) => {
       if (!raiz) return
       const pagina = raiz.querySelector<HTMLElement>(`[data-pagina="${numero}"]`)
       if (!pagina) return
       const top = Math.max(0, pagina.offsetTop + y * pagina.offsetHeight - raiz.clientHeight * 0.28)
+      // Trecho mais largo que o quadro: vale o começo dele.
+      const margem = Math.max(12, (raiz.clientWidth - (caixa?.w ?? 0) * pagina.offsetWidth) / 2)
       raiz.scrollTo({
         top,
+        ...(caixa ? { left: pagina.offsetLeft + caixa.x * pagina.offsetWidth - margem } : {}),
         behavior: Math.abs(top - raiz.scrollTop) > raiz.clientHeight * 1.5 ? "instant" : "smooth",
       })
     },
@@ -258,10 +362,12 @@ export function VisualizadorPdf({
   )
 
   useEffect(() => {
-    if (!destaque || !documento || !escala) return
+    // `escalaBase`, e não `escala`: mudar o zoom não pode puxar a tela de volta para o destaque.
+    if (!destaque || !documento || !escalaBase) return
     // Sem caixa (ir para a página inteira, pela aba Ordem das páginas): o topo da página.
-    rolarAte(destaque.pagina, destaque.caixas.length ? Math.min(...destaque.caixas.map((c) => c.y)) : 0)
-  }, [destaque, documento, escala, rolarAte])
+    const [primeira] = [...destaque.caixas].sort((a, b) => a.y - b.y)
+    rolarAte(destaque.pagina, primeira?.y ?? 0, primeira)
+  }, [destaque, documento, escalaBase, rolarAte])
 
   // A leitura do OCR só é buscada quando o revisor começa a procurar.
   const prepararTexto = useCallback(async () => {
@@ -296,8 +402,10 @@ export function VisualizadorPdf({
 
   const resultadoAtual = resultados[atual]
   useEffect(() => {
-    if (resultadoAtual && escala) rolarAte(resultadoAtual.pagina, resultadoAtual.caixa.y)
-  }, [resultadoAtual, escala, rolarAte])
+    if (!resultadoAtual || !escalaBase) return
+    const { pagina, caixa } = resultadoAtual
+    rolarAte(pagina, caixa.y, caixa)
+  }, [resultadoAtual, escalaBase, rolarAte])
 
   const irPara = (delta: number) => {
     if (resultados.length) setAtual((i) => (i + delta + resultados.length) % resultados.length)
@@ -346,23 +454,58 @@ export function VisualizadorPdf({
             ? `${atual + 1} de ${resultados.length}${resultados.length === MAX_RESULTADOS ? "+" : ""}`
             : "Nenhum resultado"
 
+  // Os controles ficam fora da área que rola: com zoom ela rola também para o lado, e eles sairiam da tela.
   return (
-    <div ref={setRaiz} className="relative h-full overflow-auto bg-[#525659]" aria-label={titulo}>
+    <div className="relative h-full bg-[#525659]">
       {documento && (
-        // Altura zero: a lupa e a caixa flutuam sobre as páginas sem empurrá-las para baixo.
-        <div className="sticky top-0 z-30 h-0">
+        <div className="pointer-events-none absolute left-2 right-5 top-2 z-30 flex flex-wrap items-center justify-end gap-2 [&>*]:pointer-events-auto">
+          <div
+            role="group"
+            aria-label="Zoom do documento"
+            className="flex h-8 items-center rounded-full border bg-white/95 px-1 text-xs text-muted-foreground shadow-md"
+          >
+            <button
+              type="button"
+              onClick={() => mudarZoom((z) => [...PASSOS_ZOOM].reverse().find((p) => p < z - 0.01) ?? ZOOM_MIN)}
+              disabled={zoom <= ZOOM_MIN}
+              title="Diminuir (Ctrl + rolar)"
+              aria-label="Diminuir o zoom"
+              className="rounded-full p-1 hover:bg-muted hover:text-foreground disabled:opacity-30"
+            >
+              <MinusIcon className="size-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => mudarZoom(() => 1)}
+              title="Voltar à largura toda"
+              aria-label={`Zoom em ${Math.round(zoom * 100)}%. Voltar a 100%`}
+              className="w-11 rounded py-1 text-center tabular-nums hover:bg-muted hover:text-foreground"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => mudarZoom((z) => PASSOS_ZOOM.find((p) => p > z + 0.01) ?? ZOOM_MAX)}
+              disabled={zoom >= ZOOM_MAX}
+              title="Aumentar (Ctrl + rolar)"
+              aria-label="Aumentar o zoom"
+              className="rounded-full p-1 hover:bg-muted hover:text-foreground disabled:opacity-30"
+            >
+              <PlusIcon className="size-4" />
+            </button>
+          </div>
           {!buscaAberta ? (
             <button
               type="button"
               onClick={() => setBuscaAberta(true)}
               title="Buscar no documento (Ctrl+F)"
               aria-label="Buscar no documento"
-              className="absolute right-3 top-2 grid size-8 place-items-center rounded-full border bg-white/95 text-muted-foreground shadow-md hover:text-foreground"
+              className="grid size-8 place-items-center rounded-full border bg-white/95 text-muted-foreground shadow-md hover:text-foreground"
             >
               <SearchIcon className="size-4" />
             </button>
           ) : (
-            <div className="absolute right-3 top-2 flex items-center gap-1 rounded-md border bg-white/95 py-1 pl-2 pr-1 text-xs shadow-md">
+            <div className="flex items-center gap-1 rounded-md border bg-white/95 py-1 pl-2 pr-1 text-xs shadow-md">
               <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" />
               <input
                 ref={campoBusca}
@@ -414,32 +557,40 @@ export function VisualizadorPdf({
           )}
         </div>
       )}
-      {!documento || !escala ? (
-        <div className="grid h-full place-items-center text-sm text-white/80">
-          <div className="flex items-center gap-2">
-            <Loader2Icon className="size-4 animate-spin" />
-            Carregando documento...
+      <div
+        ref={setRaiz}
+        aria-label={titulo}
+        onPointerDown={aoArrastar}
+        className={`relative h-full overflow-auto [scrollbar-gutter:stable] ${ampliado ? "cursor-grab active:cursor-grabbing" : ""}`}
+      >
+        {!documento || !escala ? (
+          <div className="grid h-full place-items-center text-sm text-white/80">
+            <div className="flex items-center gap-2">
+              <Loader2Icon className="size-4 animate-spin" />
+              Carregando documento...
+            </div>
           </div>
-        </div>
-      ) : (
-        <div className="flex flex-col items-center gap-1 py-1">
-          {paginas.map((tamanho, i) => (
-            <PaginaPdf key={i} documento={documento} numero={i + 1} escala={escala} tamanho={tamanho} raiz={raiz}>
-              {destaque?.pagina === i + 1 &&
-                destaque.caixas.map((c, j) => (
-                  <MarcaTexto key={`d-${destaque.chave}-${j}`} caixa={c} forte />
-                ))}
-              {resultados.map((r, j) =>
-                r.pagina === i + 1 ? (
-                  <MarcaTexto key={`b-${j}`} caixa={r.caixa} forte={j === atual} />
-                ) : null,
-              )}
-            </PaginaPdf>
-          ))}
-        </div>
-      )}
+        ) : (
+          // `w-max`: com zoom a coluna cresce junto, senão a parte esquerda da página ficaria fora do alcance da rolagem.
+          <div className="flex w-max min-w-full flex-col items-center gap-1 py-1">
+            {paginas.map((tamanho, i) => (
+              <PaginaPdf key={i} documento={documento} numero={i + 1} escala={escala} tamanho={tamanho} raiz={raiz}>
+                {destaque?.pagina === i + 1 &&
+                  destaque.caixas.map((c, j) => (
+                    <MarcaTexto key={`d-${destaque.chave}-${j}`} caixa={c} forte />
+                  ))}
+                {resultados.map((r, j) =>
+                  r.pagina === i + 1 ? (
+                    <MarcaTexto key={`b-${j}`} caixa={r.caixa} forte={j === atual} />
+                  ) : null,
+                )}
+              </PaginaPdf>
+            ))}
+          </div>
+        )}
+      </div>
       {documento && !!navegacao?.length && (
-        <div className="sticky bottom-3 z-30 mx-auto flex w-fit items-center gap-1 rounded-md bg-slate-900/85 p-1 text-xs tabular-nums text-white shadow-lg">
+        <div className="absolute bottom-3 left-1/2 z-30 flex w-max -translate-x-1/2 items-center gap-1 rounded-md bg-slate-900/85 p-1 text-xs tabular-nums text-white shadow-lg">
           {navegacao.map((controle, i) => (
             <div key={controle.rotuloProximo} className={`flex items-center gap-1 ${i ? "border-l border-white/20 pl-1" : ""}`}>
               <button
@@ -531,18 +682,32 @@ function PaginaPdf({
     }
     let ativo = true
     let tarefa: RenderTask | null = null
+    let novo: HTMLCanvasElement | null = null
+    const soltarNovo = () => {
+      if (novo) novo.width = novo.height = 0
+      novo = null
+    }
     documento
       .getPage(numero)
       .then((pagina) => {
         if (!ativo) return
-        const densidade = Math.min(window.devicePixelRatio || 1, 2)
+        const area = tamanho.largura * tamanho.altura * escala * escala
+        const densidade = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(MAX_PIXELS_PAGINA / area))
         const vp = pagina.getViewport({ scale: escala * densidade })
-        c.width = Math.floor(vp.width)
-        c.height = Math.floor(vp.height)
-        const contexto = c.getContext("2d")
+        // Desenha à parte e troca no fim: até lá fica o desenho anterior esticado, sem piscar em branco a cada zoom.
+        novo = document.createElement("canvas")
+        novo.width = Math.floor(vp.width)
+        novo.height = Math.floor(vp.height)
+        const contexto = novo.getContext("2d")
         if (!contexto) return
         tarefa = pagina.render({ canvasContext: contexto, viewport: vp })
-        return tarefa.promise
+        return tarefa.promise.then(() => {
+          if (!ativo || !novo) return
+          c.width = novo.width
+          c.height = novo.height
+          c.getContext("2d")?.drawImage(novo, 0, 0)
+          soltarNovo()
+        })
       })
       .catch(() => {
         // Render cancelado (a página saiu da tela ou a largura mudou): nada a fazer.
@@ -550,8 +715,9 @@ function PaginaPdf({
     return () => {
       ativo = false
       tarefa?.cancel()
+      soltarNovo()
     }
-  }, [documento, numero, escala, perto])
+  }, [documento, numero, escala, perto, tamanho])
 
   return (
     <div
