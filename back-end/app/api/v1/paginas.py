@@ -91,6 +91,11 @@ def editar_paginas(
 
     status_depois = workflow_service.decisao_da_ia(edicao.payload)
     versao = edicao_paginas.versao(edicao.payload)
+    # A edição muda o `updated_at`, que a tela mostra como "Data de Processamento": guarda a de antes da 1ª edição.
+    processado_em = (payload.get("edicao_paginas") or {}).get("processado_em") or (
+        document.updated_at.isoformat() if document.updated_at else None
+    )
+    edicao.payload["edicao_paginas"]["processado_em"] = processado_em
     gravado = user_db.gravar_edicao_paginas(
         document_id,
         lido_em=document.updated_at,

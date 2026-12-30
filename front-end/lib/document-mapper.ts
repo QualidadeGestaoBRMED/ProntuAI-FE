@@ -89,7 +89,7 @@ export const documentToProcessResult = (doc: DocumentApi): ProcessResult => {
     cpf: displayIdentifier,
     patientName,
     uploadedAt: toDate(doc.uploaded_at),
-    processedAt: toDate(doc.updated_at || doc.uploaded_at),
+    processedAt: toDate(payload.edicao_paginas?.processado_em || doc.updated_at || doc.uploaded_at),
     status: mapStatus(doc.validation_status),
     // Só razões de REJEIÇÃO entram aqui, e nesta ordem: o que o revisor escreveu,
     // o que ficou gravado na coluna, e o erro de processamento quando a própria

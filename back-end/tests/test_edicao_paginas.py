@@ -349,7 +349,16 @@ def test_edicoes_seguidas_valem_sobre_o_mesmo_arquivo(tela):
         assert tela.cliente.put(URL, json={"ordem": ordem, "versao": versao}).status_code == 200
     _arquivo_intacto(tela)
     # [3, 1, 4] → [1, 4, 3] → [3, 1]
-    assert tela.banco.documento.result_payload["edicao_paginas"] == {"versao": 3, "paginas_excluidas": 2, "ordem": [3, 1]}
+    edicao = tela.banco.documento.result_payload["edicao_paginas"]
+    assert (edicao["versao"], edicao["paginas_excluidas"], edicao["ordem"]) == (3, 2, [3, 1])
+
+
+def test_a_data_do_processamento_e_a_de_antes_da_primeira_edicao(tela):
+    antes = tela.banco.documento.updated_at
+    for versao in range(2):
+        assert tela.cliente.put(URL, json={"ordem": [2, 1, 3, 4], "versao": versao}).status_code == 200
+        assert tela.banco.documento.updated_at != antes
+        assert tela.banco.documento.result_payload["edicao_paginas"]["processado_em"] == antes.isoformat()
 
 
 @pytest.mark.parametrize("papel", [UserRole.SENDER, UserRole.CURATOR, UserRole.AUDITOR, UserRole.MEDICO])
