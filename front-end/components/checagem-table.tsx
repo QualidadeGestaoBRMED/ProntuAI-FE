@@ -431,7 +431,7 @@ export function CheckagemTable({
   return (
     <div className="flex h-full min-h-0 flex-col gap-6">
       {/* Filtros */}
-      <div className="flex flex-wrap gap-3">
+      <div className="flex flex-wrap items-start gap-3">
         <div className="w-52">
           <Filter column={table.getColumn("paciente")!} />
         </div>
@@ -474,6 +474,7 @@ export function CheckagemTable({
             options={serverClinic.options}
             loading={serverClinic.loading}
             showActiveChip
+            className="min-w-56 flex-1 basis-56"
           />
         ) : null}
       </div>

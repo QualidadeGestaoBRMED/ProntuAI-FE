@@ -138,37 +138,60 @@ export function ClinicFilter({
           </PopoverContent>
         </Popover>
       </div>
-      {showActiveChip && selected.length ? (
-        <div className="mb-1 flex flex-wrap items-center gap-1.5">
-          {selected.slice(0, CHIPS_VISIVEIS).map((option) => (
-            <span
-              key={option.id}
-              className="inline-flex h-7 items-center gap-1 rounded-full border bg-background pl-2.5 pr-1 text-xs text-foreground"
-            >
-              <span className="max-w-40 truncate">{option.name}</span>
-              <button
-                type="button"
-                className="rounded-full p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-                onClick={() => toggleClinic(option.id)}
-                aria-label={`Tirar ${option.name} do filtro`}
-              >
-                <X className="size-3" />
-              </button>
-            </span>
-          ))}
-          {selected.length > CHIPS_VISIVEIS ? (
-            <span className="text-xs text-muted-foreground">+{selected.length - CHIPS_VISIVEIS}</span>
-          ) : null}
-          {selected.length > 1 ? (
-            <button
-              type="button"
-              className="px-1 text-xs font-medium text-muted-foreground hover:text-foreground hover:underline"
-              onClick={selectAll}
-            >
-              Limpar
-            </button>
-          ) : null}
-        </div>
+      {showActiveChip ? (
+        <ClinicasEscolhidas value={value} onChange={onChange} options={options} className="flex-1 basis-60" />
+      ) : null}
+    </div>
+  )
+}
+
+/**
+ * Os selos das clínicas marcadas, sempre em uma linha: sem espaço, o nome encurta.
+ * O campo não pode sair do lugar enquanto a pessoa marca, porque a lista está aberta
+ * nele. Onde não sobra espaço ao lado do campo, os selos vão em uma linha à parte.
+ */
+export function ClinicasEscolhidas({
+  value,
+  onChange,
+  options,
+  className,
+}: Pick<ClinicFilterProps, "value" | "onChange" | "options" | "className">) {
+  const ids = clinicasDoFiltro(value)
+  const selected = ids
+    .map((id) => options.find((option) => option.id === id))
+    .filter((option): option is ClinicOption => Boolean(option))
+  if (!selected.length) return null
+
+  return (
+    <div className={cn("flex h-9 min-w-0 items-center gap-1.5", className)}>
+      {selected.slice(0, CHIPS_VISIVEIS).map((option) => (
+        <span
+          key={option.id}
+          title={option.name}
+          className="inline-flex h-7 min-w-0 items-center gap-1 rounded-full border bg-background pl-2.5 pr-1 text-xs text-foreground"
+        >
+          <span className="max-w-40 truncate">{option.name}</span>
+          <button
+            type="button"
+            className="shrink-0 rounded-full p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+            onClick={() => onChange(filtroDasClinicas(ids.filter((id) => id !== option.id)))}
+            aria-label={`Tirar ${option.name} do filtro`}
+          >
+            <X className="size-3" />
+          </button>
+        </span>
+      ))}
+      {selected.length > CHIPS_VISIVEIS ? (
+        <span className="shrink-0 text-xs text-muted-foreground">+{selected.length - CHIPS_VISIVEIS}</span>
+      ) : null}
+      {selected.length > 1 ? (
+        <button
+          type="button"
+          className="shrink-0 px-1 text-xs font-medium text-muted-foreground hover:text-foreground hover:underline"
+          onClick={() => onChange(ALL_CLINICS)}
+        >
+          Limpar
+        </button>
       ) : null}
     </div>
   )

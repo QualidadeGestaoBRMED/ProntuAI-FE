@@ -185,7 +185,7 @@ export function ListaAnalises({
   return (
     <div className="flex-1 min-h-0 bg-white rounded-lg p-6 shadow-sm overflow-hidden flex flex-col gap-6">
       {/* Filtros: mesmos campos, larguras e ordem da Checagem. */}
-      <div className="flex flex-wrap gap-3">
+      <div className="flex flex-wrap items-start gap-3">
         <div className="w-52">
           <FiltroTexto rotulo="Paciente" valor={paciente} onChange={setPaciente} />
         </div>
@@ -217,6 +217,7 @@ export function ListaAnalises({
             options={clinica.options}
             loading={clinica.loading}
             showActiveChip
+            className="min-w-56 flex-1 basis-56"
           />
         )}
       </div>
