@@ -166,7 +166,9 @@ export function PainelChecagem({ atualizarACadaMs = 0 }: { atualizarACadaMs?: nu
         if (arquivado) {
           toast.info(mensagemDocumentoArquivado(arquivado), { duration: 10000 })
         } else {
-          toast.error("Não foi possível abrir o documento.")
+          const corpo = await response.json().catch(() => null)
+          const editado = result.result.edicao_paginas && typeof corpo?.detail === "string"
+          toast.error(editado ? corpo.detail : "Não foi possível abrir o documento.")
         }
         setDocumentPreviewLoading(false)
         return

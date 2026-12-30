@@ -439,3 +439,14 @@ def test_edicao_que_entra_durante_a_decisao_recusa_a_decisao(monkeypatch):
     with pytest.raises(HTTPException) as erro:
         _decidir(monkeypatch, {}, {"validation_status": "validated", "result_payload": {}}, banco_recusa=True)
     assert erro.value.status_code == 409
+
+
+def test_pdf_editado_que_nao_monta_avisa_em_vez_de_mostrar_o_completo(monkeypatch, tmp_path):
+    from tests.patch_documento_falso import carregar
+
+    documents = carregar(monkeypatch, "app.api.v1.documents")
+    arquivo = tmp_path / "exame.pdf"
+    arquivo.write_bytes(b"nao e pdf")
+    with pytest.raises(HTTPException) as erro:
+        documents._pdf_montado_na_leitura(types.SimpleNamespace(id="d1", result_payload=EDITADO), str(arquivo))
+    assert erro.value.status_code == 500 and "páginas editadas" in erro.value.detail

@@ -854,8 +854,15 @@ def _pdf_montado_na_leitura(document: Document, caminho: str) -> bytes | None:
     payload = document.result_payload if isinstance(document.result_payload, dict) else {}
     if edicao_paginas.ordem_no_arquivo(payload):
         # Sem o plano B abaixo: o arquivo guardado mostraria as páginas excluídas, com outra numeração.
-        with open(caminho, "rb") as arquivo:
-            return edicao_paginas.pdf_editado(payload, arquivo.read())
+        try:
+            with open(caminho, "rb") as arquivo:
+                return edicao_paginas.pdf_editado(payload, arquivo.read())
+        except Exception as erro:
+            logger.error("[DOCUMENTS] Falha ao montar o PDF editado doc_id=%s: %s", document.id, type(erro).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Não foi possível montar o PDF com as páginas editadas.",
+            )
     reordenacao = payload.get("reordenacao_paginas")
     if not isinstance(reordenacao, dict) or not reordenacao.get("reordenar_na_leitura"):
         return None
