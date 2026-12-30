@@ -191,15 +191,11 @@ export function EditorPaginas({
         salvo.status_antes !== salvo.status_depois &&
           `O documento passou de "${rotuloDoStatus(salvo.status_antes)}" para "${rotuloDoStatus(salvo.status_depois)}". A decisão continua sendo sua.`,
       ].filter(Boolean)
+      // No topo: no canto de sempre o aviso cobriria o Aprovar e o Rejeitar.
       if (avisos.length) {
-        toast.warning("Páginas salvas", {
-          description: avisos.join(" "),
-          duration: 12000,
-          // No canto de sempre ele cobriria o Aprovar e o Rejeitar.
-          position: "top-center",
-        })
+        toast.warning("Páginas salvas", { description: avisos.join(" "), duration: 12000, position: "top-center" })
       } else {
-        toast.success("Páginas salvas.")
+        toast.success("Páginas salvas.", { position: "top-center" })
       }
     } catch (e) {
       toast.error(e instanceof Error && e.message ? e.message : "Não foi possível salvar a edição.")
