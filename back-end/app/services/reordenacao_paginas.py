@@ -131,6 +131,8 @@ def _e_toxicologico(texto: str) -> bool:
 TITULOS_ALTERNATIVOS: tuple[tuple[str, re.Pattern], ...] = tuple(
     (nome, re.compile(padrao, re.IGNORECASE))
     for nome, padrao in (
+        # O rodapé do questionário manda fazer EEG se houver resposta positiva, e ele virava "EEG" (30/12/2026).
+        ("questionario_epilepsia", r"QUESTION[ÁA]RIO\b.{0,60}\bEPILEPSIA"),
         ("audiometria", r"AUDIOM[ÉE]TRIC|AUDIOL[ÓO]GIC|LOGOAUDIOMETR|IMITANCIOMETR|\bAUDI[ÔO]METRO\b|LIMIARES\s+TONA"),
         ("espirometria", r"ESPIROM[ÉE]TRIC|(?:PROVAS?|TESTES?|RELAT[ÓO]RIO)\s+(?:DE\s+)?FUN\w+\s+PULMONAR|PROVA\s+VENTILAT[ÓO]RIA"),
         ("eletrocardiograma", r"ELETROCARDIOGR[ÁA]F|\bECG|ERGOM[ÉE]TRIC"),
@@ -261,6 +263,7 @@ ORDEM_TIPOS = (
     "espirometria",
     "eletrocardiograma",
     "eletroencefalograma",
+    "questionario_epilepsia",
     "imagem",
     "laboratorio",
     "toxicologico",

@@ -144,6 +144,10 @@ def test_pdf_que_nao_abre_levanta_erro_para_o_ocr_seguir_na_ordem_original():
     (["Fulano de Tal - Exm: ex12345", "Deitado 25mm/s", "V1", "D1", "V2", "AVR", "V3", "AVL"], "eletrocardiograma"),
     (["FULANO (M) 30 anos", "Realização: 01/12/2026 - Arquivo: 12345_1", "50 µV", "Informe o nome do médico"],
      "eletroencefalograma"),
+    # O rodapé do questionário cita o EEG, mas a página não é o exame; a do exame continua sendo.
+    (["BR MED", "QUESTIONÁRIO PARA IDENTIFICAÇÃO DE INDIVÍDUOS COM EPILEPSIA (OMS)", *["Você tem ou teve crises?"] * 12,
+      "Obs.: em caso de resposta positiva, deve realizar EEG (Eletroencefalograma)."], "questionario_epilepsia"),
+    (["ELETROENCEFALOGRAMA", "Atividade de base organizada", "Sem sinais de epilepsia"], "eletroencefalograma"),
     (["GABINETE DE RADIOLOGIA DR. EXEMPLO", "Paciente: Fulano", "Campos pulmonares sem alteração"], "imagem"),
     # "FICHA MÉDICA" como cabeçalho de outro exame; e a ficha de verdade, que cita os exames.
     (["PREVENIR", "FICHA MÉDICA", "NOME Fulano", "Teste Ishihara/Daltonismo -", "Olho Esquerdo: Acuidade visual"],

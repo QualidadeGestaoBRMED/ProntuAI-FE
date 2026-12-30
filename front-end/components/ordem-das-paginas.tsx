@@ -22,6 +22,7 @@ export const ROTULO_TIPO: Record<string, string> = {
   espirometria: "Espirometria",
   eletrocardiograma: "ECG",
   eletroencefalograma: "EEG",
+  questionario_epilepsia: "Questionário de epilepsia",
   imagem: "Imagem",
   laboratorio: "Laboratório",
   toxicologico: "Toxicológico",
