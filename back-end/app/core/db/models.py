@@ -489,6 +489,26 @@ class DocumentoLayoutModel(Base):
     criado_em = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
+class DocumentoEdicaoPaginasModel(Base):
+    """Log da edição de páginas do PDF na Checagem (migration 039, STC-1411): uma linha por edição salva.
+
+    `ordem` é o número que cada página tinha antes da edição, na ordem nova; `excluidas`, [{pagina, tipo}] com o número
+    de antes. Nada do conteúdo da página fica aqui."""
+    __tablename__ = "documento_edicoes_paginas"
+
+    document_id = Column(String, ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True)
+    versao = Column(Integer, primary_key=True, autoincrement=False)
+    paginas_antes = Column(Integer, nullable=False)
+    ordem = Column(JSONB, nullable=False)
+    excluidas = Column(JSONB, nullable=False)
+    exames_sem_laudo = Column(JSONB, nullable=False)
+    status_antes = Column(String, nullable=True)
+    status_depois = Column(String, nullable=True)
+    editado_por_id = Column(String, nullable=True)
+    editado_por_email = Column(String, nullable=True)
+    editado_em = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class CondutaSugestaoModel(Base):
     """
     Cada chamada ao POST /prever do ml-exams (migration 020), com a resposta

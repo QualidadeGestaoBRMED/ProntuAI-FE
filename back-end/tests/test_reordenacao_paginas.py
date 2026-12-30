@@ -344,16 +344,25 @@ def _documento(reordenacao):
 
 def test_view_reordena_na_leitura_so_quando_a_gravacao_falhou(tmp_path):
     import importlib
+    from types import SimpleNamespace
 
     documents = importlib.import_module("app.api.v1.documents")
     arquivo = tmp_path / "exame.pdf"
     arquivo.write_bytes(_pdf(3))
 
     pendente = _documento({"alterada": True, "ordem": [3, 1, 2], "reordenar_na_leitura": True})
-    assert _paginas_do_pdf(documents._pdf_reordenado_na_leitura(pendente, str(arquivo))) == [3, 1, 2]
+    assert _paginas_do_pdf(documents._pdf_montado_na_leitura(pendente, str(arquivo))) == [3, 1, 2]
     regravado = _documento({"alterada": True, "ordem": [3, 1, 2], "arquivo_reordenado": True})
-    assert documents._pdf_reordenado_na_leitura(regravado, str(arquivo)) is None
-    assert documents._pdf_reordenado_na_leitura(_documento(None), str(arquivo)) is None
+    assert documents._pdf_montado_na_leitura(regravado, str(arquivo)) is None
+    assert documents._pdf_montado_na_leitura(_documento(None), str(arquivo)) is None
+
+    # A edição do revisor (STC-1411) vale sobre o arquivo guardado, que não muda.
+    editado = SimpleNamespace(id="doc", result_payload={
+        "reordenacao_paginas": {"alterada": True, "ordem": [3, 1], "arquivo_reordenado": True},
+        "edicao_paginas": {"versao": 1, "paginas_excluidas": 1, "ordem": [3, 1]},
+    })
+    assert _paginas_do_pdf(documents._pdf_montado_na_leitura(editado, str(arquivo))) == [3, 1]
+    assert _paginas_do_pdf(arquivo.read_bytes()) == [1, 2, 3]
 
 
 # ── Reenvio do mesmo arquivo: a ordem da regra atual sobre a leitura anterior ──

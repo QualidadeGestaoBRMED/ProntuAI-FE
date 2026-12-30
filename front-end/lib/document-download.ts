@@ -10,7 +10,7 @@ type DownloadOptions = {
 export async function downloadDocumentPdf(options: DownloadOptions) {
   const { id, filename } = options
 
-  const response = await authFetch(API_ENDPOINTS.DOCUMENT_VIEW(id))
+  const response = await authFetch(API_ENDPOINTS.DOCUMENT_VIEW(id), { cache: "no-cache" })
   if (!response.ok) {
     // Arquivado tem tratamento próprio: é estado esperado, com caminho de
     // recuperação, e não um erro de download.
